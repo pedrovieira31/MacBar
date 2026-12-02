@@ -1,0 +1,7 @@
+build/
+*.o
+*.res
+*.obj
+*.pdb
+*.ilk
+MacBar.exe

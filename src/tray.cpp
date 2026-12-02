@@ -1,0 +1,241 @@
+// Host próprio da área de notificação.
+// Os apps chamam Shell_NotifyIcon, que procura a janela "Shell_TrayWnd" e envia WM_COPYDATA.
+// Criamos a nossa "Shell_TrayWnd" acima da do Explorer: recebemos os ícones, desenhamos na barra
+// e repassamos tudo ao Explorer (que continua com o estado correto e mostra as notificações).
+#include "app.h"
+
+namespace {
+struct NID32 { // formato "32 bits" que o shell32 envia (handles como DWORD)
+    DWORD cbSize; DWORD hWnd; UINT uID; UINT uFlags; UINT uCallbackMessage; DWORD hIcon;
+    WCHAR szTip[128]; DWORD dwState; DWORD dwStateMask; WCHAR szInfo[256]; UINT uVersion;
+    WCHAR szInfoTitle[64]; DWORD dwInfoFlags; GUID guidItem; DWORD hBalloonIcon;
+};
+struct TRAYDATA { DWORD dwSignature; DWORD dwMessage; NID32 nid; };
+struct ICONIDENT { DWORD dwMagic; DWORD dwMessage; DWORD cbSize; DWORD dwPadding; DWORD64 hWnd; UINT uID; GUID guidItem; };
+const DWORD kMagic = 0x34753423;
+
+HWND s_tray = nullptr;
+std::vector<TrayIcon*> s_icons;
+ULONGLONG s_broadcastAt = 0;
+int s_bmpSize = 0;
+
+HWND H32(DWORD v) { return (HWND)(LONG_PTR)(LONG)v; }
+
+TrayIcon* Find(const NID32& n) {
+    bool g = (n.uFlags & NIF_GUID) != 0;
+    for (auto ic : s_icons) {
+        if (g && ic->hasGuid && IsEqualGUID(ic->guid, n.guidItem)) return ic;
+        if (!g && ic->hwnd == H32(n.hWnd) && ic->uid == n.uID) return ic;
+    }
+    return nullptr;
+}
+
+void Remove(TrayIcon* ic) {
+    s_icons.erase(std::remove(s_icons.begin(), s_icons.end(), ic), s_icons.end());
+    if (ic->hicon && ic->ownsIcon) DestroyIcon(ic->hicon);
+    delete ic->bmp;
+    delete ic;
+}
+
+void Fill(TrayIcon* ic, const NID32& n, DWORD avail) {
+    ic->hwnd = H32(n.hWnd);
+    ic->uid = n.uID;
+    if (n.uFlags & NIF_GUID) { ic->guid = n.guidItem; ic->hasGuid = true; }
+    if (n.uFlags & NIF_MESSAGE) ic->cbMsg = n.uCallbackMessage;
+    if (n.uFlags & NIF_ICON) {
+        if (ic->hicon && ic->ownsIcon) DestroyIcon(ic->hicon);
+        HICON src = (HICON)(LONG_PTR)(LONG)n.hIcon;
+        HICON copy = src ? CopyIcon(src) : nullptr;
+        ic->hicon = copy ? copy : src; // se a cópia falhar, usa o handle do app enquanto ele existir
+        ic->ownsIcon = copy != nullptr;
+        delete ic->bmp; ic->bmp = nullptr;
+    }
+    if ((n.uFlags & NIF_TIP) && avail >= offsetof(NID32, dwState)) {
+        WCHAR tip[129]; memcpy(tip, n.szTip, sizeof(n.szTip)); tip[128] = 0;
+        ic->tip = tip;
+    }
+    if ((n.uFlags & NIF_STATE) && avail >= offsetof(NID32, szInfo)) {
+        if (n.dwStateMask & NIS_HIDDEN) ic->hidden = (n.dwState & NIS_HIDDEN) != 0;
+    }
+    DWORD pid = 0; GetWindowThreadProcessId(ic->hwnd, &pid);
+    if (pid != ic->pid || ic->exe.empty()) {
+        ic->pid = pid;
+        ic->exe.clear();
+        if (HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+            wchar_t buf[1024]; DWORD n = 1024;
+            if (QueryFullProcessImageNameW(hp, 0, buf, &n)) ic->exe = FileNameLower(std::wstring(buf, n));
+            CloseHandle(hp);
+        }
+    }
+}
+
+// Windows 11 guarda em "Control Panel\NotifyIconSettings" quais ícones ficam visíveis (IsPromoted) ou ocultos.
+// Usamos a mesma escolha: os visíveis vão direto na barra, os demais no menu de ícones ocultos.
+std::map<std::wstring, int> s_promoted;
+bool s_promotedDirty = true;
+
+void LoadPromoted() {
+    s_promoted.clear();
+    HKEY root;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0, KEY_READ, &root) != ERROR_SUCCESS) return;
+    wchar_t name[128];
+    for (DWORD i = 0;; ++i) {
+        DWORD nl = 128;
+        if (RegEnumKeyExW(root, i, name, &nl, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        wchar_t path[1024] = {}; DWORD ps = sizeof(path);
+        DWORD prom = 0, ds = sizeof(prom);
+        if (RegGetValueW(root, name, L"ExecutablePath", RRF_RT_REG_SZ, nullptr, path, &ps) != ERROR_SUCCESS) continue;
+        bool has = RegGetValueW(root, name, L"IsPromoted", RRF_RT_REG_DWORD, nullptr, &prom, &ds) == ERROR_SUCCESS;
+        std::wstring exe = FileNameLower(path);
+        int v = has ? (prom ? 1 : 0) : 0;
+        auto it = s_promoted.find(exe);
+        if (it == s_promoted.end() || v > it->second) s_promoted[exe] = v;
+    }
+    RegCloseKey(root);
+}
+
+BOOL HandleNotify(DWORD msg, const NID32& n, DWORD avail) {
+    TrayIcon* ic = Find(n);
+    BOOL r = TRUE;
+    switch (msg) {
+    case NIM_ADD:
+        if (!ic) { ic = new TrayIcon(); s_icons.push_back(ic); }
+        Fill(ic, n, avail);
+        break;
+    case NIM_MODIFY:
+        if (!ic) { r = FALSE; break; }
+        Fill(ic, n, avail);
+        break;
+    case NIM_DELETE:
+        if (ic) Remove(ic); else r = FALSE;
+        break;
+    case NIM_SETVERSION:
+        if (ic && avail >= offsetof(NID32, szInfoTitle)) ic->version = n.uVersion;
+        r = n.uVersion <= 4;
+        break;
+    default: break;
+    }
+    s_promotedDirty = true;
+    if (g_bar && g_bar->hwnd) PostMessageW(g_bar->hwnd, WM_APP_TRAY, 0, 0);
+    return r;
+}
+
+LRESULT Forward(UINT m, WPARAM wp, LPARAM lp) {
+    HWND ex = ExplorerTray();
+    if (!ex) return 0;
+    if (!InSendMessage()) { if (m != WM_COPYDATA) PostMessageW(ex, m, wp, lp); return 0; }
+    DWORD_PTR r = 0;
+    SendMessageTimeoutW(ex, m, wp, lp, SMTO_ABORTIFHUNG, 1500, &r);
+    return (LRESULT)r;
+}
+
+LRESULT CALLBACK TrayProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_COPYDATA && lp) {
+        auto cds = (COPYDATASTRUCT*)lp;
+        if (cds->dwData == 1 && cds->lpData && cds->cbData >= 8 + offsetof(NID32, szTip)) {
+            auto d = (TRAYDATA*)cds->lpData;
+            if (d->dwSignature == kMagic || d->dwMessage <= NIM_SETVERSION) {
+                NID32 n{}; memcpy(&n, &d->nid, std::min<size_t>(sizeof(n), cds->cbData - 8));
+                BOOL r = HandleNotify(d->dwMessage, n, cds->cbData - 8);
+                Forward(m, wp, lp); // Explorer mantém o estado e exibe as notificações
+                return r;
+            }
+        }
+        if (cds->dwData == 3 && cds->lpData && cds->cbData >= sizeof(ICONIDENT)) { // Shell_NotifyIconGetRect
+            auto id = (ICONIDENT*)cds->lpData;
+            if (id->dwMagic == kMagic) {
+                for (auto ic : s_icons) {
+                    bool match = (ic->hasGuid && IsEqualGUID(ic->guid, id->guidItem)) ||
+                                 (ic->hwnd == (HWND)(ULONG_PTR)id->hWnd && ic->uid == id->uID);
+                    if (match && ic->rc.right > ic->rc.left) {
+                        if (id->dwMessage == 1) return MAKELONG(ic->rc.left, ic->rc.top);
+                        if (id->dwMessage == 2) return MAKELONG(ic->rc.right, ic->rc.bottom);
+                    }
+                }
+            }
+        }
+        return Forward(m, wp, lp); // AppBars (dwData 0) e o resto continuam com o Explorer
+    }
+    if ((m >= WM_USER && m < 0xC000) || m == WM_COMMAND) return Forward(m, wp, lp); // mensagens registradas (ex.: TaskbarCreated) não são repassadas
+    return DefWindowProcW(h, m, wp, lp);
+}
+} // namespace
+
+bool Tray_IsOurs(HWND h) { return h && h == s_tray; }
+bool Tray_IgnoreTaskbarCreated() { return GetTickCount64() - s_broadcastAt < 6000; }
+
+static void Broadcast() {
+    static UINT msg = RegisterWindowMessageW(L"TaskbarCreated");
+    s_broadcastAt = GetTickCount64();
+    PostMessageW(HWND_BROADCAST, msg, 0, 0); // os apps reenviam seus ícones (agora para nós)
+}
+
+void Tray_Init() {
+    if (s_tray) return;
+    WNDCLASSEXW wc{ sizeof(wc) };
+    wc.lpfnWndProc = TrayProc; wc.hInstance = g_hInst; wc.lpszClassName = L"Shell_TrayWnd";
+    RegisterClassExW(&wc);
+    RECT r{ 0, 0, 0, 0 };
+    if (HWND ex = ExplorerTray()) GetWindowRect(ex, &r);
+    s_tray = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"", WS_POPUP,
+                             r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, g_hInst, nullptr);
+    ChangeWindowMessageFilterEx(s_tray, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+    SetWindowPos(s_tray, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    RunLater(300, [] { Broadcast(); });
+}
+
+void Tray_Rebroadcast() { if (s_tray) { Tray_Maintain(); Broadcast(); } }
+void Tray_RefreshPromoted() { s_promotedDirty = true; }
+
+void Tray_Shutdown() {
+    if (s_tray) { DestroyWindow(s_tray); s_tray = nullptr; }
+    while (!s_icons.empty()) Remove(s_icons.back());
+}
+
+bool Tray_Maintain() {
+    if (!s_tray) return false;
+    // a nossa janela precisa continuar sendo a primeira "Shell_TrayWnd" encontrada pelos apps
+    bool lost = FindWindowW(L"Shell_TrayWnd", nullptr) != s_tray;
+    if (lost) {
+        SetWindowPos(s_tray, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // atualizações que foram para o Explorer nesse intervalo: pede aos apps que reenviem (no máximo a cada 20 s)
+        if (GetTickCount64() - s_broadcastAt > 20000) RunLater(300, [] { Broadcast(); });
+    }
+    bool changed = false;
+    for (size_t i = 0; i < s_icons.size();) {
+        if (!IsWindow(s_icons[i]->hwnd)) { Remove(s_icons[i]); changed = true; } // app fechou sem remover o ícone
+        else ++i;
+    }
+    if (changed && g_bar) PostMessageW(g_bar->hwnd, WM_APP_TRAY, 0, 0);
+    return lost;
+}
+
+std::vector<TrayIcon*> Tray_Visible() {
+    std::vector<TrayIcon*> v;
+    int size = S(16);
+    if (size != s_bmpSize) { for (auto ic : s_icons) { delete ic->bmp; ic->bmp = nullptr; } s_bmpSize = size; }
+    if (s_promotedDirty) { LoadPromoted(); s_promotedDirty = false; }
+    for (auto ic : s_icons) {
+        if (ic->hidden || !ic->hicon) continue;
+        auto pr = s_promoted.find(ic->exe);
+        ic->promoted = (pr == s_promoted.end() || ic->exe.empty()) ? -1 : pr->second;
+        if (!ic->bmp) ic->bmp = IconToBitmap(ic->hicon, size);
+        if (ic->bmp) v.push_back(ic);
+    }
+    return v;
+}
+
+void Tray_Click(TrayIcon* ic, bool right, POINT anchor) {
+    if (!ic || !IsWindow(ic->hwnd)) return;
+    AllowSetForegroundWindow(ic->pid); // o app precisa ir para frente para abrir o próprio menu
+    auto send = [&](UINT msg) {
+        WPARAM w; LPARAM l;
+        if (ic->version >= 4) { w = MAKEWPARAM(anchor.x, anchor.y); l = MAKELPARAM(msg, ic->uid); }
+        else { w = ic->uid; l = msg; }
+        SendNotifyMessageW(ic->hwnd, ic->cbMsg, w, l);
+    };
+    if (!ic->cbMsg) return;
+    send(right ? WM_RBUTTONDOWN : WM_LBUTTONDOWN);
+    send(right ? WM_RBUTTONUP : WM_LBUTTONUP);
+    if (ic->version >= 3) send(right ? WM_CONTEXTMENU : NIN_SELECT);
+}
