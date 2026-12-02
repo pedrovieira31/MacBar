@@ -73,6 +73,9 @@ struct Prompt {
     int hover = 0;
 } s_pw;
 
+static MonInfo s_smon;    // monitor onde a busca aparece (o do ponteiro)
+static MonInfo s_pmon;    // monitor da janela de senha
+
 void ClosePrompt() {
     if (s_pw.hwnd) DestroyWindow(s_pw.hwnd);
     s_pw.hwnd = s_pw.edit = nullptr;
@@ -81,6 +84,7 @@ void ClosePrompt() {
 }
 
 LRESULT CALLBACK PromptProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    ScaleScope ss(s_pmon.scale);
     switch (m) {
     case WM_PAINT:
         DoubleBuffered(h, [](G::Graphics& g, float w, float) {
@@ -226,6 +230,8 @@ int RowH() { return S(46); }
 int HeaderH() { return S(58); }
 
 void Resize() {
+    ScaleScope ss(s_smon.scale);
+    const RECT& g_mon = s_smon.rc;
     int n = (int)s_res.size();
     int h = HeaderH() + (n ? S(1) + S(8) + n * RowH() + S(8) : 0);
     int x = (g_mon.left + g_mon.right) / 2 - SearchW() / 2;
@@ -322,6 +328,7 @@ void DrawMagnifier(G::Graphics& g, const G::Color& c, float cx, float cy, float 
 }
 
 LRESULT CALLBACK SearchProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    ScaleScope ss(s_smon.scale);
     switch (m) {
     case WM_PAINT:
         DoubleBuffered(h, [](G::Graphics& g, float w, float) {
@@ -392,6 +399,9 @@ HWND MakeWindow(const wchar_t* cls, WNDPROC proc) {
 
 void PromptPassword(const std::wstring& ssid, std::function<void(const std::wstring&)> onOk) {
     ClosePrompt();
+    { POINT pt; GetCursorPos(&pt); s_pmon = MonitorAt(pt); }
+    ScaleScope ss(s_pmon.scale);
+    const RECT& g_mon = s_pmon.rc;
     s_pw.ssid = ssid; s_pw.ok = std::move(onOk); s_pw.hover = 0;
     s_pw.hwnd = MakeWindow(L"MacBarPrompt", PromptProc);
     int w = S(390), h = S(176);
@@ -415,6 +425,14 @@ void PromptPassword(const std::wstring& ssid, std::function<void(const std::wstr
 void Search_Toggle() {
     if (s_search && IsWindowVisible(s_search)) { HideSearch(); return; }
     if (GetTickCount64() - s_hiddenAt < 250) return; // clique que fechou a busca
+    POINT cur; GetCursorPos(&cur);
+    MonInfo mon = MonitorAt(cur);                     // abre no monitor onde está o ponteiro
+    if (s_search && std::fabs(mon.scale - s_smon.scale) > 0.001f) { // DPI diferente: recria com a escala certa
+        DestroyWindow(s_search); s_search = s_sedit = nullptr;
+        if (s_sfont) { DeleteObject(s_sfont); s_sfont = nullptr; }
+    }
+    s_smon = mon;
+    ScaleScope ss(s_smon.scale);
     if (!s_search) {
         s_search = MakeWindow(L"MacBarSearch", SearchProc);
         s_sfont = MakeHFont(21);

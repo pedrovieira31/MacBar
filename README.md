@@ -1,8 +1,17 @@
-# MacBar 2.2
+# MacBar 2.3
 
 Barra superior e Dock no estilo do macOS para Windows 10 e 11.
 
 O app é nativo (C++/Win32 + GDI+). Não usa .NET, Electron nem WebView, e não precisa de instalação: é um único `.exe`.
+
+## Novidades da versão 2.3
+
+- **Dock em todos os monitores**: cada monitor tem o seu Dock, com os mesmos apps. Nos monitores secundários ele fica escondido e aparece quando o ponteiro encosta na borda de baixo daquele monitor.
+  - Em **Preferências → Vários monitores** dá para escolher: mostrar ao encostar na borda (padrão), usar o mesmo modo do monitor principal ou deixar o Dock só no principal.
+- **Barra superior espelhada (opcional)**: com **Espelhar a barra superior** ligado, os outros monitores ganham uma cópia da barra. Ela mostra o mesmo app ativo, relógio e ícones, e os menus abrem no monitor onde você clicou. Vem desligado.
+- **Monitores com escalas diferentes**: menus, pré-visualizações, Central de Controle e busca usam a escala (DPI) do monitor em que aparecem.
+- **Tela cheia por monitor**: um jogo ou vídeo em tela cheia esconde a barra e o Dock só do monitor onde ele está.
+- Conectar, desconectar ou reorganizar monitores recria tudo sozinho.
 
 ## Novidades da versão 2.2
 
@@ -63,6 +72,8 @@ O modo é escolhido em Preferências ou com o botão direito no separador do Doc
 | **Ocultar com janela maximizada** (padrão) | Some quando a janela do topo está maximizada e reaparece quando não está. Com o Dock escondido, encoste o mouse na borda de baixo para mostrá-lo |
 | Ocultar sempre | Só aparece ao encostar o mouse na borda inferior |
 
+Nos outros monitores, o Dock aparece ao encostar o mouse na borda inferior de cada um (o padrão). Isso pode ser mudado em **Preferências → Vários monitores** ou com o botão direito no separador do Dock de um monitor secundário.
+
 ## Consumo de recursos
 
 - Tudo é orientado a eventos: troca de janela, rede, energia, volume e bandeja chegam por notificação do Windows, sem polling.
@@ -96,6 +107,8 @@ Todas ficam disponíveis no menu de Preferências. O arquivo é `%APPDATA%\MacBa
 | Dock | TamanhoIcone | 48 | |
 | Dock | Ampliacao | 1.6 | 1.0 desliga |
 | Dock | CliqueMinimiza | 1 | Clicar no app ativo minimiza |
+| Monitores | DockOutrosMonitores | 1 | 0 = só no principal, 1 = aparece ao encostar na borda, 2 = mesmo modo do principal |
+| Monitores | EspelharBarra | 0 | Barra superior também nos outros monitores |
 
 Os apps fixados ficam em `[Fixados]` e também podem ser editados pelo botão direito no Dock (**Manter no Dock**). São aceitos caminhos de `.exe`, atalhos `.lnk`, pastas e `shell:AppsFolder\<ID>` (rode `Get-StartApps` no PowerShell para ver os IDs).
 

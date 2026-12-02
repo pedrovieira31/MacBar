@@ -56,6 +56,8 @@ HWND s_sink = nullptr;
 int s_dragL = -1, s_dragR = -1;
 LONG s_movePending = 0;
 POINT s_movePt{};
+float s_scale = 1.0f;     // escala do monitor onde o menu abriu
+RECT s_monRc{};           // monitor onde o menu abriu
 
 float P() { return SF(5); }
 
@@ -110,14 +112,14 @@ void Measure(Level* lv) {
     }
     lv->contentH = y;
     lv->w = (int)std::ceil(std::clamp(std::max(maxW, s_minW), SF(190), SF(480)));
-    float maxH = (float)(g_mon.bottom - g_mon.top) - SF((float)g_cfg.barHeight) - SF(20);
+    float maxH = (float)(s_monRc.bottom - s_monRc.top) - SF((float)g_cfg.barHeight) - SF(20);
     lv->h = (int)std::ceil(std::min(lv->contentH + P() * 2, maxH));
     lv->scroll = std::clamp(lv->scroll, 0.0f, std::max(0.0f, lv->contentH - (lv->h - P() * 2)));
 }
 
 void ClampToMonitor(Level* lv) {
-    lv->x = std::clamp(lv->x, (int)g_mon.left + 4, (int)g_mon.right - 4 - lv->w);
-    lv->y = std::clamp(lv->y, (int)g_mon.top, (int)g_mon.bottom - lv->h);
+    lv->x = std::clamp(lv->x, (int)s_monRc.left + 4, (int)s_monRc.right - 4 - lv->w);
+    lv->y = std::clamp(lv->y, (int)s_monRc.top, (int)s_monRc.bottom - lv->h);
 }
 
 void PositionRoot(Level* lv) {
@@ -289,6 +291,7 @@ void DrawRow(G::Graphics& g, Level* lv, int i, float y) {
 
 void Render(Level* lv) {
     if (!lv->hwnd) return;
+    ScaleScope ss(s_scale);
     if (!lv->surf.Ensure(lv->w, lv->h)) return;
     lv->surf.Clear(lv->w, lv->h);
     G::Bitmap* bmp = lv->surf.Wrap(lv->w, lv->h);
@@ -341,7 +344,7 @@ void OpenSub(size_t li, int r) {
     lv->parentRow = r;
     Measure(lv);
     lv->x = p->x + p->w - S(5);
-    if (lv->x + lv->w > g_mon.right - 4) lv->x = p->x - lv->w + S(5);
+    if (lv->x + lv->w > s_monRc.right - 4) lv->x = p->x - lv->w + S(5);
     lv->y = (int)(p->y + p->tops[r] - p->scroll);
     ClampToMonitor(lv);
     CreateLevelWindow(lv);
@@ -591,6 +594,7 @@ LRESULT CALLBACK KeyLL(int code, WPARAM wp, LPARAM lp) {
 
 LRESULT CALLBACK SinkProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     POINT pt{ (short)LOWORD(lp), (short)HIWORD(lp) };
+    ScaleScope ss(s_scale);
     switch (m) {
     case WM_MENU_MOVE: s_movePending = 0; OnMove(s_movePt); return 0;
     case WM_MENU_DOWN: if (s_open) OnDown(pt); return 0;
@@ -613,6 +617,7 @@ void Close() {
 
 void Rebuild() {
     if (!s_open || s_lv.empty() || s_dragL >= 0) return;
+    ScaleScope ss(s_scale);
     Level* root = s_lv[0];
     int hv = root->hover;
     int oldH = root->h;
@@ -635,6 +640,11 @@ int Track(Builder b, RECT anchor, int flags, float minW, int* switchTo) {
         s_sink = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, g_hInst, nullptr);
     }
     s_builder = std::move(b);
+    {   // abre no monitor do item que pediu o menu, com a escala daquele monitor
+        MonInfo mi = MonitorAt(POINT{ (anchor.left + anchor.right) / 2, (anchor.top + anchor.bottom) / 2 });
+        s_monRc = mi.rc; s_scale = mi.scale;
+    }
+    ScaleScope ss(s_scale);
     s_anchor = anchor; s_flags = flags; s_minW = minW > 0 ? SF(minW) : 0;
     s_open = true; s_result = 0; s_resultAct = nullptr; s_switch = -1; s_armed = false; s_dragL = -1; s_movePending = 0;
 

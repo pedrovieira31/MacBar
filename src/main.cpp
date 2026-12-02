@@ -31,6 +31,8 @@ bool g_fullscreen = false;
 DWORD g_build = 0;
 MenuBar* g_bar = nullptr;
 Dock* g_dock = nullptr;
+std::vector<Dock*> g_docks;
+std::vector<MenuBar*> g_mirrors;
 ControlCenter* g_cc = nullptr;
 
 static HWINEVENTHOOK s_fgHook = nullptr, s_cloakHook = nullptr, s_minHook = nullptr, s_moveHook = nullptr;
@@ -95,24 +97,71 @@ void AppBar_Remove(HWND h, bool& reg) {
 }
 
 // ------------------------------------------------------------------ tela cheia
-static bool IsFullscreenWindow(HWND h) {
-    if (!h || IsOwnWindow(h) || IsDesktopOrShell(h)) return false;
+// Monitor ocupado por um app em tela cheia (jogo, vídeo, apresentação) — ou nullptr.
+static HMONITOR FullscreenMonitor(HWND h) {
+    if (!h || IsOwnWindow(h) || IsDesktopOrShell(h)) return nullptr;
     std::wstring c = WindowClass(h);
-    if (c == L"Windows.UI.Core.CoreWindow" || c == L"XamlExplorerHostIslandWindow") return false;
+    if (c == L"Windows.UI.Core.CoreWindow" || c == L"XamlExplorerHostIslandWindow") return nullptr;
     HMONITOR hm = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
-    if (hm != MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY)) return false;
-    RECT r; if (!GetWindowRect(h, &r)) return false;
-    return r.left <= g_mon.left && r.top <= g_mon.top && r.right >= g_mon.right && r.bottom >= g_mon.bottom;
+    if (!hm) return nullptr;
+    MONITORINFO mi{ sizeof(mi) }; if (!GetMonitorInfoW(hm, &mi)) return nullptr;
+    RECT r; if (!GetWindowRect(h, &r)) return nullptr;
+    const RECT& m = mi.rcMonitor;
+    return (r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom) ? hm : nullptr;
 }
 
 void UpdateFullscreen() {
-    if (!g_bar || !g_dock) return;
-    bool fs = IsFullscreenWindow(GetForegroundWindow());
-    if (fs == g_fullscreen) return;
-    g_fullscreen = fs;
-    if (g_cc && fs) g_cc->Hide();
-    g_bar->Show(!fs);
-    g_dock->Show(!fs);
+    if (!g_bar || g_docks.empty()) return;
+    HMONITOR fsMon = FullscreenMonitor(GetForegroundWindow());
+    bool fs = fsMon && fsMon == g_bar->mon.h;
+    if (fs != g_fullscreen) {
+        g_fullscreen = fs;
+        if (g_cc && fs) g_cc->Hide();
+        g_bar->Show(!fs);
+    }
+    for (auto mb : g_mirrors) {
+        bool f = fsMon && fsMon == mb->mon.h;
+        if (f != mb->fullscreen) { mb->fullscreen = f; mb->Show(!f); }
+    }
+    for (auto d : g_docks) {
+        bool f = fsMon && fsMon == d->mon.h;
+        if (f != d->fullscreen) { d->fullscreen = f; d->Show(!f); }
+    }
+}
+
+// ------------------------------------------------------------------ monitores
+// Um Dock por monitor (o dos secundários aparece ao encostar o ponteiro na borda inferior, por padrão)
+// e, se ativado, uma cópia da barra superior nos demais monitores.
+static void CreateViews() {
+    auto mons = Monitors(); // principal primeiro
+    g_bar->mon = mons[0];
+    g_dock = new Dock(); g_dock->primary = true; g_dock->mon = mons[0];
+    g_docks.push_back(g_dock);
+    g_dock->Create();
+    for (size_t i = 1; i < mons.size(); ++i) {
+        if (g_cfg.barMirror) {
+            auto mb = new MenuBar(); mb->primary = false; mb->mon = mons[i];
+            g_mirrors.push_back(mb);
+            mb->Create();
+        }
+        if (g_cfg.dockOthers != 0) {
+            auto d = new Dock(); d->primary = false; d->mon = mons[i];
+            g_docks.push_back(d);
+            d->Create();
+        }
+    }
+}
+
+static void DestroyViews() {
+    if (Preview_Visible()) Preview_Hide();
+    if (g_cc) g_cc->owner = g_bar;
+    for (auto d : g_docks) d->Destroy();
+    for (auto mb : g_mirrors) { AppBar_Remove(mb->hwnd, mb->appbar); DestroyWindow(mb->hwnd); }
+    // apaga depois de destruir as janelas (callbacks pendentes ainda podem consultar as listas)
+    auto docks = std::move(g_docks); auto mirrors = std::move(g_mirrors);
+    g_docks.clear(); g_mirrors.clear(); g_dock = nullptr;
+    for (auto d : docks) delete d;
+    for (auto mb : mirrors) delete mb;
 }
 
 // ------------------------------------------------------------------ eventos do sistema
@@ -121,26 +170,26 @@ void OnForegroundChanged(HWND h) {
     Taskbar_CheckHidden(h);
     if (g_cfg.ownTray) Tray_Maintain();
     if (g_bar) g_bar->OnForeground(h);
-    if (g_dock) g_dock->ScheduleSmart();
+    for (auto d : g_docks) d->ScheduleSmart();
     UpdateFullscreen();
 }
 
 static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND h, LONG idObject, LONG idChild, DWORD, DWORD) {
     if (ev == EVENT_SYSTEM_FOREGROUND) { OnForegroundChanged(h); return; }
     if (ev == EVENT_SYSTEM_MINIMIZESTART || ev == EVENT_SYSTEM_MINIMIZEEND || ev == EVENT_SYSTEM_MOVESIZEEND) {
-        if (g_dock) g_dock->ScheduleSmart();
+        for (auto d : g_docks) d->ScheduleSmart();
         return;
     }
     if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !h) return;
     if (ev == EVENT_OBJECT_CLOAKED || ev == EVENT_OBJECT_UNCLOAKED) {
-        if (GetAncestor(h, GA_ROOT) == h && g_dock) { g_dock->ScheduleRescan(200); g_dock->ScheduleSmart(); }
+        if (GetAncestor(h, GA_ROOT) == h) for (auto d : g_docks) { d->ScheduleRescan(200); d->ScheduleSmart(); }
     }
 }
 
 void ApplyAppearance() {
     UpdateTheme();
     g_bar->Render();
-    g_dock->Render();
+    for (auto d : g_docks) d->Render();
     if (g_cc->visible) g_cc->Render();
 }
 
@@ -148,15 +197,14 @@ void ReloadAll() {
     if (Menu::IsOpen()) Menu::Close();
     UpdateMetrics();
     UpdateTheme();
-    EnableBlur(g_bar->hwnd, g_cfg.blur);
-    g_bar->Layout();
-    // recria o Dock (com/sem desfoque usa janelas diferentes; DPI muda os ícones)
-    Dock* old = g_dock;
-    old->Destroy();
-    g_dock = new Dock();
-    g_dock->Create();
-    delete old;
     if (g_cc->visible) g_cc->Hide();
+    // recria Docks e espelhos (monitores podem ter mudado; com/sem desfoque usa janelas diferentes; DPI muda os ícones)
+    DestroyViews();
+    g_fullscreen = false;
+    EnableBlur(g_bar->hwnd, g_cfg.blur);
+    CreateViews();
+    g_bar->Layout();
+    g_bar->Show(true);
     if (g_cfg.hideTaskbar) Taskbar_Hide();
 }
 
@@ -180,7 +228,8 @@ static void Cleanup() {
     if (s_moveHook) UnhookWinEvent(s_moveHook);
     Search_Hotkey(false);
     Tray_Shutdown();
-    if (g_dock) { DeregisterShellHookWindow(g_dock->hwnd); AppBar_Remove(g_dock->hwnd, g_dock->appbar); }
+    for (auto d : g_docks) { if (d->primary) DeregisterShellHookWindow(d->hwnd); AppBar_Remove(d->hwnd, d->appbar); }
+    for (auto mb : g_mirrors) AppBar_Remove(mb->hwnd, mb->appbar);
     if (Menu::IsOpen()) Menu::Close();
     if (g_bar) AppBar_Remove(g_bar->hwnd, g_bar->appbar);
     Net_Shutdown();
@@ -245,8 +294,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmd, int) {
     else if (g_cfg.origTaskbarState >= 0) Taskbar_Restore(); // sobra de uma execução interrompida
 
     g_cc = new ControlCenter(); g_cc->Create();
-    g_bar = new MenuBar(); g_bar->Create();
-    g_dock = new Dock(); g_dock->Create();
+    g_bar = new MenuBar(); g_bar->mon = Monitors()[0]; g_bar->Create();
+    CreateViews();
     g_bar->OnForeground(GetForegroundWindow());
     if (g_cfg.ownTray) Tray_Init();
 

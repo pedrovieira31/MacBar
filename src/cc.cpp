@@ -17,13 +17,17 @@ void ControlCenter::Create() {
     hwnd = CreatePopup(L"MacBarControlCenter", CcProc, WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, nullptr, this);
 }
 
-void ControlCenter::Toggle() {
+void ControlCenter::Toggle(MenuBar* from) {
     if (visible) { Hide(); return; }
     if (GetTickCount64() - hiddenAt < 300) return; // o clique que fechou o painel
+    owner = from ? from : g_bar;
     ShowPanel();
 }
 
 void ControlCenter::ShowPanel() {
+    if (!owner) owner = g_bar;
+    scale = owner->scale;
+    ScaleScope ss(scale);
     vol = Volume_Get(&muted);
     Net_Get(net, netQ, ssid);
     Radio_Refresh([this] { if (visible) Render(); });
@@ -33,14 +37,14 @@ void ControlCenter::ShowPanel() {
     bright = -2;
     Brightness_RequestRead(hwnd);
     w = S(kW); h = S(kH);
-    x = g_mon.right - w - S(8);
-    y = g_mon.top + S((float)g_cfg.barHeight) + S(6);
+    x = owner->x + owner->w - w - S(8);    // abre embaixo da barra que foi clicada
+    y = owner->y + owner->h + S(6);
     hoverEl = dragEl = -1;
     visible = true;
     Render();
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
-    if (g_bar) g_bar->Render();
+    if (owner) owner->Render();
 }
 
 void ControlCenter::Hide() {
@@ -51,7 +55,7 @@ void ControlCenter::Hide() {
     KillTimer(hwnd, 1);
     ShowWindow(hwnd, SW_HIDE);
     surf.Free(); // devolve a memória enquanto fechado
-    if (g_bar) g_bar->Render();
+    if (owner) owner->Render();
 }
 
 // ------------------------------------------------------------------ desenho
@@ -99,6 +103,7 @@ static void DarkModeIcon(G::Graphics& g, const G::Color& c, float cx, float cy) 
 }
 
 void ControlCenter::Render() {
+    ScaleScope ss(scale);
     if (!visible) return;
     if (!surf.Ensure(w, h)) return;
     surf.Clear(w, h);
@@ -334,6 +339,7 @@ void ControlCenter::Activate(int id, int px, int py) {
 }
 
 LRESULT ControlCenter::Handle(UINT m, WPARAM wp, LPARAM lp) {
+    ScaleScope ss(scale);
     switch (m) {
     case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE && visible && dragEl < 0) Hide();

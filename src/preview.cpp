@@ -23,6 +23,8 @@ bool s_hoverClose = false;
 bool s_tracking = false;
 RECT s_anchor{};
 int s_w = 0, s_h = 0;
+MonInfo s_mon;            // monitor do Dock que abriu a pré-visualização
+Dock* s_dock = nullptr;
 
 enum : UINT_PTR { T_HIDE = 1, T_REFRESH = 2 };
 
@@ -48,6 +50,8 @@ void UpdateThumbProps() {
 }
 
 void Layout(bool keepUnderCursor = false) {
+    ScaleScope ss(s_mon.scale);
+    const RECT& g_mon = s_mon.rc;
     std::vector<HWND> wins;
     if (s_source) for (HWND w : s_source()) if (IsWindow(w) && IsWindowVisible(w)) wins.push_back(w); // ignora janelas que acabaram de fechar
     if (wins.empty()) { Preview_Hide(); return; }
@@ -110,6 +114,7 @@ void DrawClose(G::Graphics& g, const RECT& r, bool hot) {
 }
 
 void Paint(HWND h) {
+    ScaleScope ss(s_mon.scale);
     PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
     RECT rc; GetClientRect(h, &rc);
     HDC mem = CreateCompatibleDC(dc);
@@ -166,6 +171,7 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_MOUSEMOVE: {
+        ScaleScope ss(s_mon.scale);
         KillTimer(h, T_HIDE);
         if (!s_tracking) { TRACKMOUSEEVENT t{ sizeof(t), TME_LEAVE, h, 0 }; TrackMouseEvent(&t); s_tracking = true; }
         bool oc; int i = CardAt((short)LOWORD(lp), (short)HIWORD(lp), oc);
@@ -198,7 +204,7 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             POINT pt; GetCursorPos(&pt);
             RECT wr; GetWindowRect(h, &wr);
             bool overPopup = PtInRect(&wr, pt) != FALSE;
-            bool overIcon = g_dock && g_dock->hover && g_dock->hoverItem == s_item;
+            bool overIcon = s_dock && s_dock->hover && s_dock->hoverItem == s_item;
             if (overPopup) {
                 if (!s_tracking) { TRACKMOUSEEVENT t{ sizeof(t), TME_LEAVE, h, 0 }; TrackMouseEvent(&t); s_tracking = true; }
             } else if (!overIcon) Preview_Hide();
@@ -225,10 +231,12 @@ void Ensure() {
 }
 } // namespace
 
-void Preview_Show(int item, std::function<std::vector<HWND>()> source, RECT anchor, G::Bitmap* icon, const std::wstring& app) {
+void Preview_Show(Dock* dock, int item, std::function<std::vector<HWND>()> source, RECT anchor, G::Bitmap* icon, const std::wstring& app) {
     Ensure();
     KillTimer(s_wnd, T_HIDE);
-    if (s_item == item && IsWindowVisible(s_wnd)) return;
+    if (s_item == item && s_dock == dock && IsWindowVisible(s_wnd)) return;
+    s_dock = dock;
+    s_mon = MonitorAt(POINT{ (anchor.left + anchor.right) / 2, (anchor.top + anchor.bottom) / 2 });
     BOOL dark = g_theme.dark; DwmSetWindowAttribute(s_wnd, 20, &dark, sizeof(dark));
     s_item = item; s_source = std::move(source); s_anchor = anchor; s_app = app; s_hover = -1;
     delete s_icon; s_icon = nullptr;
@@ -244,11 +252,13 @@ void Preview_Hide() {
     ShowWindow(s_wnd, SW_HIDE);
     s_item = -1; s_source = nullptr; s_hover = -1; s_tracking = false;
     delete s_icon; s_icon = nullptr;
-    if (was && g_dock) g_dock->OnPreviewHidden();
+    Dock* d = s_dock; s_dock = nullptr;
+    if (was && d) d->OnPreviewHidden();
 }
 
 bool Preview_Visible() { return s_wnd && s_item >= 0 && IsWindowVisible(s_wnd); }
 int  Preview_Item() { return Preview_Visible() ? s_item : -1; }
+Dock* Preview_Dock() { return Preview_Visible() ? s_dock : nullptr; }
 void Preview_KeepAlive() { if (s_wnd) KillTimer(s_wnd, T_HIDE); }
 void Preview_ScheduleHide(UINT ms) { if (Preview_Visible()) SetTimer(s_wnd, T_HIDE, ms, nullptr); }
 void Preview_Refresh() { if (Preview_Visible()) SetTimer(s_wnd, T_REFRESH, 200, nullptr); }

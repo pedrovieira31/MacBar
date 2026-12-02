@@ -33,6 +33,8 @@ static LRESULT CALLBACK DockProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 static UINT s_shellMsg = 0;
 
 void Dock::Create() {
+    scale = mon.scale;
+    ScaleScope ss(scale);
     DWORD ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
     bg = nullptr; // sem janela de desfoque: o fundo é desenhado com transparência por pixel e cantos suavizados
     hwnd = CreatePopup(L"MacBarDock", DockProc, ex | WS_EX_ACCEPTFILES, bg, this);
@@ -42,20 +44,20 @@ void Dock::Create() {
     ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
     ChangeWindowMessageFilterEx(hwnd, 0x0049 /*WM_COPYGLOBALDATA*/, MSGFLT_ALLOW, nullptr);
     s_shellMsg = RegisterWindowMessageW(L"SHELLHOOK");
-    RegisterShellHookWindow(hwnd);
-    if (g_cfg.dockMode == 1) EvaluateSmartInit();
+    if (primary) RegisterShellHookWindow(hwnd); // o principal recebe os avisos do shell e repassa aos demais
+    if (Mode() == 1) EvaluateSmartInit();
     wantHidden = HideCondition();
     hideT = wantHidden ? 1.0f : 0.0f;
     BuildFromConfig();
     Layout();
     SetTimer(hwnd, 3, 15000, nullptr); // verificação de segurança (barata)
-    if (g_cfg.dockMode == 1) SetTimer(hwnd, 7, 500, nullptr); // estado de maximização da janela do topo
+    if (Mode() == 1) SetTimer(hwnd, 7, 500, nullptr); // estado de maximização da janela do topo
 }
 
 void Dock::Destroy() {
     Preview_Hide();
     AppBar_Remove(hwnd, appbar);
-    DeregisterShellHookWindow(hwnd);
+    if (primary) DeregisterShellHookWindow(hwnd);
     DestroyWindow(hwnd); if (bg) DestroyWindow(bg); DestroyWindow(edge);
     for (auto& it : items) delete it.icon;
     items.clear();
@@ -74,43 +76,44 @@ void Dock::Show(bool show) {
 
 void Dock::SetMode(int mode) {
     g_cfg.dockMode = std::clamp(mode, 0, 2);
+    for (auto d : g_docks) d->ApplyMode();
+}
+
+void Dock::ApplyMode() {
     peek = false;
-    if (g_cfg.dockMode == 1) { EvaluateSmartInit(); SetTimer(hwnd, 7, 500, nullptr); }
+    if (Mode() == 1) { EvaluateSmartInit(); SetTimer(hwnd, 7, 500, nullptr); }
     else { KillTimer(hwnd, 7); maxCovered = false; }
     Layout();
     UpdateHidden();
 }
 
 bool Dock::HideCondition() const {
-    return g_cfg.dockMode == 2 || (g_cfg.dockMode == 1 && maxCovered);
+    int m = Mode();
+    return m == 2 || (m == 1 && maxCovered);
 }
 
 // Decide se o Dock deve estar oculto agora e anima até lá.
 void Dock::UpdateHidden() {
     bool cond = HideCondition();
-    bool want = cond && !hover && !menuOpen && !peek && !Preview_Visible();
-    ShowWindow(edge, (cond && !g_fullscreen) ? SW_SHOWNA : SW_HIDE);
+    bool want = cond && !hover && !menuOpen && !peek && Preview_Dock() != this;
+    ShowWindow(edge, (cond && !fullscreen) ? SW_SHOWNA : SW_HIDE);
     if (want != wantHidden) { wantHidden = want; StartAnim(); }
 }
 
-void Dock::ScheduleSmart(UINT ms) { if (g_cfg.dockMode == 1) SetTimer(hwnd, 6, ms, nullptr); }
+void Dock::ScheduleSmart(UINT ms) { if (Mode() == 1) SetTimer(hwnd, 6, ms, nullptr); }
 
-static HWND s_topWin = nullptr;   // janela avaliada por último (verificação rápida no timer)
-static RECT s_workArea{};
-
-static bool CoversWork(HWND h) {
+static bool CoversWork(HWND h, const RECT& wa) {
     if (IsZoomed(h)) return true;
     RECT r; if (!GetWindowRect(h, &r)) return false;
     const int tol = 8;
-    return r.left <= s_workArea.left + tol && r.top <= s_workArea.top + tol && r.right >= s_workArea.right - tol && r.bottom >= s_workArea.bottom - tol;
+    return r.left <= wa.left + tol && r.top <= wa.top + tol && r.right >= wa.right - tol && r.bottom >= wa.bottom - tol;
 }
 
-// A janela "de verdade" mais ao topo no monitor principal está maximizada (ou ocupa toda a área útil)?
-static bool TopWindowMaximized() {
-    s_topWin = nullptr;
-    HMONITOR prim = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+// A janela "de verdade" mais ao topo NESTE monitor está maximizada (ou ocupa toda a área útil)?
+static bool TopWindowMaximized(HMONITOR prim, HWND& topWin, RECT& workArea) {
+    topWin = nullptr;
     MONITORINFO mi{ sizeof(mi) }; GetMonitorInfoW(prim, &mi);
-    s_workArea = mi.rcWork;
+    workArea = mi.rcWork;
     int monArea = (mi.rcMonitor.right - mi.rcMonitor.left) * (mi.rcMonitor.bottom - mi.rcMonitor.top);
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
         if (!IsWindowVisible(h) || IsIconic(h)) continue;
@@ -125,23 +128,25 @@ static bool TopWindowMaximized() {
             int area = (r.right - r.left) * (r.bottom - r.top);
             if (area < monArea * 0.5) continue; // widgets/vídeo flutuante "sempre visível"
         }
-        s_topWin = h;
-        return CoversWork(h);
+        topWin = h;
+        return CoversWork(h, workArea);
     }
     return false;
 }
 
 void Dock::EvaluateSmart() {
-    if (g_cfg.dockMode != 1) return;
-    bool c = TopWindowMaximized();
+    if (Mode() != 1) return;
+    bool c = TopWindowMaximized(mon.h, topWin, workArea);
     if (c != maxCovered) { maxCovered = c; if (!c) peek = false; UpdateHidden(); }
 }
 
-void Dock::EvaluateSmartInit() { maxCovered = TopWindowMaximized(); }
+void Dock::EvaluateSmartInit() { maxCovered = TopWindowMaximized(mon.h, topWin, workArea); }
 
 void Dock::Layout() {
+    ScaleScope ss(scale);
+    const RECT& g_mon = mon.rc;
     DM m = Metrics();
-    if (g_cfg.dockMode == 0) {
+    if (Mode() == 0) {
         RECT rc{ g_mon.left, g_mon.bottom - (LONG)std::ceil(m.dockH + m.margin + SF(3)), g_mon.right, g_mon.bottom };
         AppBar_Set(hwnd, ABE_BOTTOM, rc, appbar);
     } else AppBar_Remove(hwnd, appbar);
@@ -151,8 +156,8 @@ void Dock::Layout() {
     for (int i = 0; i < es.cw; ++i) ((DWORD*)es.bits)[i] = 0x01000000; // alpha 1: invisível mas recebe o mouse
     es.Present(edge, g_mon.left, g_mon.bottom - 1, g_mon.right - g_mon.left, 1);
     es.Free();
-    ShowWindow(edge, (HideCondition() && !g_fullscreen) ? SW_SHOWNA : SW_HIDE);
-    if (!g_fullscreen) {
+    ShowWindow(edge, (HideCondition() && !fullscreen) ? SW_SHOWNA : SW_HIDE);
+    if (!fullscreen) {
         if (bg) ShowWindow(bg, hideT < 0.999f ? SW_SHOWNA : SW_HIDE);
         ShowWindow(hwnd, hideT < 0.999f ? SW_SHOWNA : SW_HIDE);
     }
@@ -280,6 +285,7 @@ void Dock::EnsureIcon(DockItem& it) {
 }
 
 void Dock::ReloadIcons() {
+    ScaleScope ss(scale);
     for (auto& it : items) { delete it.icon; it.icon = nullptr; it.iconTried = false; }
     Layout();
 }
@@ -292,6 +298,7 @@ void Dock::SyncPinned() {
 
 // ------------------------------------------------------------------ layout + render
 void Dock::ComputeLayout(float& bgL, float& bgW, float& bgTop, float& bgBottom) {
+    const RECT& g_mon = mon.rc;
     DM m = Metrics();
     float bottom = g_mon.bottom - m.margin + hideT * (m.dockH + m.margin + SF(4));
     bgBottom = bottom; bgTop = bottom - m.dockH;
@@ -341,6 +348,8 @@ static float BounceOffset(DockItem& it, ULONGLONG now) {
 
 void Dock::Render() {
     if (!hwnd || items.empty()) return;
+    ScaleScope ss(scale);
+    const RECT& g_mon = mon.rc;
     if (hideT >= 0.999f && wantHidden) return;
     DM m = Metrics();
     float bgL, bgW, bgTop, bgBottom;
@@ -359,7 +368,7 @@ void Dock::Render() {
     }
     // etiqueta com o nome
     std::wstring label; G::RectF lr;
-    if (hover && hoverItem >= 0 && hoverItem < (int)items.size() && !items[hoverItem].separator && !menuOpen && Preview_Item() != hoverItem) {
+    if (hover && hoverItem >= 0 && hoverItem < (int)items.size() && !items[hoverItem].separator && !menuOpen && !(Preview_Dock() == this && Preview_Item() == hoverItem)) {
         auto& it = items[hoverItem];
         label = it.name;
         float tw = TextWidth(label, g_fonts.text);
@@ -503,6 +512,8 @@ void Dock::Click(int i) {
 
 void Dock::ShowPreviewFor(int i) {
     if (i < 0 || i >= (int)items.size() || items[i].wins.empty() || menuOpen) return;
+    ScaleScope ss(scale);
+    const RECT& g_mon = mon.rc;
     DockItem& it = items[i];
     DM m = Metrics();
     float bottom = g_mon.bottom - m.margin + hideT * (m.dockH + m.margin + SF(4));
@@ -511,9 +522,10 @@ void Dock::ShowPreviewFor(int i) {
     std::wstring launch = it.launch, name = it.name;
     EnsureIcon(it);
     // a lista é consultada de novo a cada atualização (janelas abertas/fechadas enquanto o pop-up está visível)
-    Preview_Show(i, [launch, name]() -> std::vector<HWND> {
-        if (!g_dock) return {};
-        for (auto& d : g_dock->items) if (d.launch == launch && d.name == name) return d.wins;
+    Dock* self = this;
+    Preview_Show(this, i, [self, launch, name]() -> std::vector<HWND> {
+        if (std::find(g_docks.begin(), g_docks.end(), self) == g_docks.end()) return {};
+        for (auto& d : self->items) if (d.launch == launch && d.name == name) return d.wins;
         return {};
     }, anchor, it.icon, name);
     Render();
@@ -525,6 +537,8 @@ void Dock::OnPreviewHidden() {
 }
 
 void Dock::ContextMenu(int i) {
+    ScaleScope ss(scale);
+    const RECT& g_mon = mon.rc;
     Preview_Hide();
     KillTimer(hwnd, 8);
     using Menu::Row;
@@ -547,14 +561,24 @@ void Dock::ContextMenu(int i) {
         }
         if (idx < 0 || snap.separator) {
             auto radio = [](const wchar_t* t, bool c, int mode) {
-                Row row = Menu::Item(t, [mode](Row&) { g_dock->SetMode(mode); SaveConfig(); });
+                Row row = Menu::Item(t, [mode](Row&) { Dock::SetMode(mode); SaveConfig(); });
                 row.checked = c; return row;
             };
-            r.push_back(radio(L"Sempre visível", g_cfg.dockMode == 0, 0));
-            r.push_back(radio(L"Ocultar com janela maximizada", g_cfg.dockMode == 1, 1));
-            r.push_back(radio(L"Ocultar sempre", g_cfg.dockMode == 2, 2));
+            if (primary || g_cfg.dockOthers == 2) {
+                r.push_back(radio(L"Sempre visível", g_cfg.dockMode == 0, 0));
+                r.push_back(radio(L"Ocultar com janela maximizada", g_cfg.dockMode == 1, 1));
+                r.push_back(radio(L"Ocultar sempre", g_cfg.dockMode == 2, 2));
+            } else {
+                auto others = [](const wchar_t* t, bool c, int v) {
+                    Row row = Menu::Item(t, [v](Row&) { g_cfg.dockOthers = v; SaveConfig(); RunLater(30, ReloadAll); });
+                    row.checked = c; return row;
+                };
+                r.push_back(others(L"Mostrar ao encostar na borda", g_cfg.dockOthers == 1, 1));
+                r.push_back(others(L"Igual ao monitor principal", g_cfg.dockOthers == 2, 2));
+                r.push_back(others(L"Somente no monitor principal", g_cfg.dockOthers == 0, 0));
+            }
             r.push_back(Menu::Sep());
-            Row mg = Menu::Item(L"Ampliação", [](Row&) { g_cfg.magnification = g_cfg.magnification > 1.01f ? 1.0f : 1.6f; SaveConfig(); g_dock->ReloadIcons(); });
+            Row mg = Menu::Item(L"Ampliação", [](Row&) { g_cfg.magnification = g_cfg.magnification > 1.01f ? 1.0f : 1.6f; SaveConfig(); for (auto d : g_docks) d->ReloadIcons(); });
             mg.checked = g_cfg.magnification > 1.01f; r.push_back(mg);
             r.push_back(Menu::Sep());
             r.push_back(Menu::Item(L"Preferências do Dock...", [](Row&) { RunLater(30, OpenPrefs); }));
@@ -578,6 +602,7 @@ void Dock::ContextMenu(int i) {
             if (d.pinned && d.pinSpec.empty()) d.pinSpec = d.launch;
             SyncPinned();
             Rescan();
+            for (auto d : g_docks) if (d != this) d->BuildFromConfig(); // mantém os Docks dos outros monitores iguais
         });
         pin.checked = snap.pinned;
         r.push_back(pin);
@@ -617,7 +642,8 @@ void Dock::ContextMenu(int i) {
 
 // ------------------------------------------------------------------ mensagens
 LRESULT Dock::HandleEdge(UINT m, WPARAM wp, LPARAM lp) {
-    if (m == WM_MOUSEMOVE && wantHidden && !g_fullscreen) { // mouse encostou na borda inferior
+    ScaleScope ss(scale);
+    if (m == WM_MOUSEMOVE && wantHidden && !fullscreen) { // mouse encostou na borda inferior
         peek = true;
         SetTimer(hwnd, 4, 1200, nullptr); // se o mouse não entrar no Dock, ele volta a se esconder
         UpdateHidden();
@@ -628,17 +654,18 @@ LRESULT Dock::HandleEdge(UINT m, WPARAM wp, LPARAM lp) {
 }
 
 LRESULT Dock::Handle(UINT m, WPARAM wp, LPARAM lp) {
+    ScaleScope ss(scale);
     if (m == s_shellMsg && s_shellMsg) {
         UINT code = (UINT)wp;
         if (code == 0x8006 /*HSHELL_FLASH*/) {
-            for (auto& it : items)
-                if (std::find(it.wins.begin(), it.wins.end(), (HWND)lp) != it.wins.end()) { it.bounceStart = GetTickCount64(); StartAnim(); }
+            for (auto d : g_docks)
+                for (auto& it : d->items)
+                    if (std::find(it.wins.begin(), it.wins.end(), (HWND)lp) != it.wins.end()) { it.bounceStart = GetTickCount64(); d->StartAnim(); }
             return 0;
         }
         switch (code & 0x7FFF) {
         case HSHELL_WINDOWCREATED: case HSHELL_WINDOWDESTROYED: case HSHELL_WINDOWACTIVATED: case 13 /*REPLACED*/:
-            ScheduleRescan();
-            ScheduleSmart();
+            for (auto d : g_docks) { d->ScheduleRescan(); d->ScheduleSmart(); }
         }
         return 0;
     }
@@ -662,10 +689,10 @@ LRESULT Dock::Handle(UINT m, WPARAM wp, LPARAM lp) {
             KillTimer(hwnd, 8);
             bool hasWins = hi >= 0 && !items[hi].separator && !items[hi].trash && !items[hi].wins.empty();
             if (hasWins) {
-                if (Preview_Visible()) ShowPreviewFor(hi);       // já aberta: troca na hora
+                if (Preview_Dock() == this) ShowPreviewFor(hi);  // já aberta: troca na hora
                 else SetTimer(hwnd, 8, 420, nullptr);            // espera um instante antes de abrir
-            } else if (Preview_Visible()) Preview_ScheduleHide(250);
-        } else if (Preview_Item() == hi) Preview_KeepAlive();
+            } else if (Preview_Dock() == this) Preview_ScheduleHide(250);
+        } else if (Preview_Dock() == this && Preview_Item() == hi) Preview_KeepAlive();
         hoverItem = hi;
         RequestRender();
         return 0;
@@ -673,9 +700,9 @@ LRESULT Dock::Handle(UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSELEAVE:
         hover = false; hoverItem = -1;
         KillTimer(hwnd, 8);
-        Preview_ScheduleHide(350); // dá tempo de levar o ponteiro até a pré-visualização
+        if (Preview_Dock() == this) Preview_ScheduleHide(350); // dá tempo de levar o ponteiro até a pré-visualização
         StartAnim();
-        if (HideCondition() && !menuOpen && !Preview_Visible()) SetTimer(hwnd, 4, 700, nullptr);
+        if (HideCondition() && !menuOpen && Preview_Dock() != this) SetTimer(hwnd, 4, 700, nullptr);
         if (!animating) Render();
         return 0;
     case WM_LBUTTONDOWN: return 0;
@@ -751,21 +778,21 @@ LRESULT Dock::Handle(UINT m, WPARAM wp, LPARAM lp) {
         case 3: Rescan(); return 0;
         case 4:
             KillTimer(hwnd, 4);
-            if (!hover && !menuOpen && !Preview_Visible()) { peek = false; UpdateHidden(); }
+            if (!hover && !menuOpen && Preview_Dock() != this) { peek = false; UpdateHidden(); }
             return 0;
         case 6: KillTimer(hwnd, 6); EvaluateSmart(); return 0;
         case 8: KillTimer(hwnd, 8); if (hover && hoverItem >= 0) ShowPreviewFor(hoverItem); return 0;
         case 7: // verificação barata: a mesma janela do topo mudou de estado (maximizar/restaurar não gera evento)?
-            if (g_cfg.dockMode == 1) {
-                if (!s_topWin || !IsWindow(s_topWin) || !IsWindowVisible(s_topWin) || IsIconic(s_topWin)) EvaluateSmart();
-                else if (CoversWork(s_topWin) != maxCovered) EvaluateSmart();
+            if (Mode() == 1) {
+                if (!topWin || !IsWindow(topWin) || !IsWindowVisible(topWin) || IsIconic(topWin)) EvaluateSmart();
+                else if (CoversWork(topWin, workArea) != maxCovered) EvaluateSmart();
             }
             return 0;
         case 5: KillTimer(hwnd, 5); Render(); return 0;
         }
         return 0;
     case WM_APP_APPBAR:
-        if (wp == ABN_FULLSCREENAPP) UpdateFullscreen();
+        if (wp == ABN_FULLSCREENAPP) UpdateFullscreen(); // reavalia todos os monitores
         return 0;
     }
     return DefWindowProcW(hwnd, m, wp, lp);

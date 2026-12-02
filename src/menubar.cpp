@@ -14,8 +14,16 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 }
 
 void MenuBar::Create() {
+    scale = mon.scale;
+    ScaleScope ss(scale);
     s_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     hwnd = CreatePopup(L"MacBarMenuBar", BarProc, WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, nullptr, this);
+    if (!primary) { // espelho: só desenha e repassa cliques; todo o estado vem da barra principal
+        EnableBlur(hwnd, g_cfg.blur);
+        Layout();
+        ShowWindow(hwnd, SW_SHOWNA);
+        return;
+    }
     ChangeWindowMessageFilterEx(hwnd, s_msgTaskbarCreated, MSGFLT_ALLOW, nullptr);
     EnableBlur(hwnd, g_cfg.blur);
     Net_Init(hwnd);
@@ -35,7 +43,9 @@ void MenuBar::Create() {
 }
 
 void MenuBar::Layout() {
-    x = g_mon.left; y = g_mon.top; w = g_mon.right - g_mon.left; h = S((float)g_cfg.barHeight);
+    scale = mon.scale;
+    ScaleScope ss(scale);
+    x = mon.rc.left; y = mon.rc.top; w = mon.rc.right - mon.rc.left; h = S((float)g_cfg.barHeight);
     RECT rc{ x, y, x + w, y + h };
     AppBar_Set(hwnd, ABE_TOP, rc, appbar);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
@@ -195,6 +205,14 @@ static void DrawRes(G::Graphics& g, float x, float cy) {
 
 void MenuBar::Render() {
     if (!hwnd || w <= 0) return;
+    if (!primary && g_bar) { // espelho: copia o estado da barra principal
+        fg = g_bar->fg; fgInfo = g_bar->fgInfo; appName = g_bar->appName; fgMenu = g_bar->fgMenu;
+        titles = g_bar->titles; genericMenus = g_bar->genericMenus;
+        batt = g_bar->batt; charging = g_bar->charging; hasBatt = g_bar->hasBatt;
+        net = g_bar->net; netQ = g_bar->netQ; ssid = g_bar->ssid; vol = g_bar->vol; muted = g_bar->muted;
+    }
+    struct MirrorSync { MenuBar* b; ~MirrorSync() { if (b->primary) for (auto m : g_mirrors) m->Render(); } } sync{ this };
+    ScaleScope ss(scale);
     if (!surf.Ensure(w, h)) return;
     surf.Clear(w, h);
     G::Bitmap* bmp = surf.Wrap(w, h);
@@ -231,7 +249,7 @@ void MenuBar::Render() {
         for (auto& it : items) {
             float l = rx - it.w;
             right.push_back({ it.k, 0, RECT{ (LONG)(l - padItem + SF(2)), 0, (LONG)(rx + padItem - SF(2)), (LONG)h } });
-            bool hl = (it.k == K_CC && g_cc && g_cc->visible);
+            bool hl = (it.k == K_CC && g_cc && g_cc->visible && g_cc->owner == this);
             if (hl) highlight((float)right.back().rc.left, (float)right.back().rc.right);
             rx = l - SF(15);
         }
@@ -258,7 +276,7 @@ void MenuBar::Render() {
             for (int i = 0; i < (int)trayShown.size(); ++i) {
                 float l = rx - iconW;
                 right.push_back({ K_TRAYICON, i, RECT{ (LONG)(l - gap / 2), 0, (LONG)(rx + gap / 2), (LONG)h } });
-                trayShown[i]->rc = RECT{ x + (LONG)l, y, x + (LONG)rx, y + h };
+                if (primary) trayShown[i]->rc = RECT{ x + (LONG)l, y, x + (LONG)rx, y + h };
                 rx = l - gap;
             }
             if (!trayShown.empty() || more) rx -= SF(4);
@@ -329,6 +347,8 @@ void MenuBar::Render() {
 
 // Atualiza só o trecho do monitor de recursos (o resto da barra não muda a cada amostra)
 void MenuBar::RenderMonitorOnly() {
+    if (primary) for (auto m : g_mirrors) m->RenderMonitorOnly();
+    ScaleScope ss(scale);
     int idx = -1;
     for (int i = 0; i < (int)hits.size(); ++i) if (hits[i].kind == K_RES) { idx = i; break; }
     if (idx < 0 || !surf.bits || surf.cw < w || openHit == idx) { Render(); return; }
@@ -403,12 +423,12 @@ void MenuBar::OpenMenuAt(int hit) {
         float minW;
         Menu::Builder b = BuilderFor(k, hits[hit].index, minW);
         s_openKind = k;
-        if (k == K_RES) { g_resMenuOpen = true; ArmMonitor(); }
+        if (k == K_RES) { g_resMenuOpen = true; g_bar->ArmMonitor(); }
         Menu::BarCurrent = hit;
         int sw = -1;
         Menu::Track(b, anchor, Menu::BAR, minW, &sw);
         s_openKind = -1;
-        if (k == K_RES) { g_resMenuOpen = false; ArmMonitor(); }
+        if (k == K_RES) { g_resMenuOpen = false; g_bar->ArmMonitor(); }
         openHit = -1;
         if (sw == Menu::SWITCH_NEXT || sw == Menu::SWITCH_PREV) sw = Neighbor(this, hit, sw == Menu::SWITCH_NEXT ? 1 : -1);
         hit = sw;
@@ -427,13 +447,22 @@ void MenuBar::OpenDropdown(Kind k, RECT anchor) {
 }
 
 LRESULT MenuBar::Handle(UINT m, WPARAM wp, LPARAM lp) {
+    ScaleScope ss(scale);
+    if (!primary) { // espelhos só tratam o mouse; avisos do sistema ficam com a barra principal
+        switch (m) {
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MOUSEWHEEL: case WM_MOUSEACTIVATE: break;
+        case WM_APP_APPBAR: if (wp == ABN_FULLSCREENAPP) UpdateFullscreen(); return 0;
+        default: return DefWindowProcW(hwnd, m, wp, lp);
+        }
+    }
     if (m == s_msgTaskbarCreated && m != 0) {
         if (Tray_IgnoreTaskbarCreated()) return 0; // fomos nós que avisamos os apps
         // o Explorer reiniciou
         RunLater(1500, [] {
             if (g_cfg.hideTaskbar) Taskbar_Hide();
             g_bar->appbar = false; g_bar->Layout();
-            g_dock->appbar = false; g_dock->Layout();
+            for (auto mb : g_mirrors) { mb->appbar = false; mb->Layout(); }
+            for (auto d : g_docks) { d->appbar = false; d->Layout(); }
             Tray_Maintain();
         });
         RunLater(3500, [] { Tray_Rebroadcast(); });
@@ -445,7 +474,7 @@ LRESULT MenuBar::Handle(UINT m, WPARAM wp, LPARAM lp) {
         int hi = HitTest(pt);
         if (hi < 0) return 0;
         Kind k = hits[hi].kind;
-        if (k == K_CC) g_cc->Toggle();
+        if (k == K_CC) g_cc->Toggle(this);
         else if (k == K_SEARCH) Search_Toggle();
         else if (k == K_TRAYICON) s_trayPress = hits[hi].index;
         else OpenMenuAt(hi);
@@ -460,7 +489,7 @@ LRESULT MenuBar::Handle(UINT m, WPARAM wp, LPARAM lp) {
             int idx = hits[hi].index;
             if (idx < (int)trayShown.size()) {
                 TrayIcon* ic = trayShown[idx];
-                POINT anchor{ (ic->rc.left + ic->rc.right) / 2, ic->rc.bottom };
+                POINT anchor{ x + (hits[hi].rc.left + hits[hi].rc.right) / 2, y + h }; // posição nesta barra (pode ser um espelho)
                 Tray_Click(ic, right, anchor);
             }
         }
@@ -500,11 +529,12 @@ LRESULT MenuBar::Handle(UINT m, WPARAM wp, LPARAM lp) {
         Render();
         if (Menu::IsOpen() && s_openKind == K_SOUND) Menu::Rebuild();
         if (g_cc && g_cc->visible) { g_cc->vol = vol; g_cc->muted = muted; g_cc->Render(); }
+        for (auto mb : g_mirrors) mb->Render();
         return 0;
     case WM_POWERBROADCAST:
         if (wp == PBT_APMPOWERSTATUSCHANGE) { hasBatt = g_cfg.showBattery && GetBattery(batt, charging); Render(); }
         else if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
-            ArmClock(); RunLater(2000, [] { if (g_cfg.hideTaskbar) Taskbar_Hide(); g_bar->RefreshStatus(); g_bar->Render(); g_dock->Rescan(); });
+            ArmClock(); RunLater(2000, [] { if (g_cfg.hideTaskbar) Taskbar_Hide(); g_bar->RefreshStatus(); g_bar->Render(); for (auto d : g_docks) d->Rescan(); });
         }
         return TRUE;
     case WM_SETTINGCHANGE:

@@ -34,7 +34,7 @@ namespace Gdiplus { using std::min; using std::max; }
 namespace G = Gdiplus;
 
 #define APP_NAME L"MacBar"
-#define APP_VERSION L"2.2.0"
+#define APP_VERSION L"2.3.0"
 
 enum : UINT {
     WM_APP_NET = WM_APP + 1,
@@ -65,6 +65,8 @@ struct Config {
     int  trayMax = 10;
     // Dock
     int   dockMode = 1;        // 0 = fixo, 1 = inteligente (oculta com janela maximizada), 2 = sempre ocultar
+    int   dockOthers = 1;      // outros monitores: 0 = sem Dock, 1 = aparece ao encostar na borda, 2 = mesmo modo do principal
+    bool  barMirror = false;   // barra superior também nos outros monitores
     int   iconSize = 48;
     float magnification = 1.6f; // 1.0 desativa
     bool  clickMinimizes = true;
@@ -128,6 +130,17 @@ struct Fonts {
 };
 extern Fonts g_fonts;
 void CreateFonts();
+Fonts FontsFor(float scale);   // fontes em cache por escala (monitores com DPI diferentes)
+// Troca temporariamente a escala/fontes ativas para desenhar uma janela de outro monitor.
+struct ScaleScope {
+    float oldScale; Fonts oldFonts;
+    explicit ScaleScope(float s);
+    ~ScaleScope();
+};
+struct MonInfo { HMONITOR h = nullptr; RECT rc{}, work{}; float scale = 1.0f; bool primary = false; };
+std::vector<MonInfo> Monitors();
+MonInfo MonitorAt(POINT pt);
+MonInfo MonitorOf(HMONITOR h);
 void SetupGraphics(G::Graphics& g);
 void RoundRectPath(G::GraphicsPath& p, float x, float y, float w, float h, float r);
 void FillRoundRect(G::Graphics& g, const G::Color& c, float x, float y, float w, float h, float r);
@@ -323,7 +336,9 @@ Row Sub(const std::wstring& text, std::vector<Row> children);
 
 // ------------------------------------------------------------------ janelas de texto (senha Wi-Fi, busca)
 // pré-visualização de janelas do Dock
-void Preview_Show(int item, std::function<std::vector<HWND>()> source, RECT anchor, G::Bitmap* icon, const std::wstring& app);
+class Dock;
+void Preview_Show(Dock* dock, int item, std::function<std::vector<HWND>()> source, RECT anchor, G::Bitmap* icon, const std::wstring& app);
+Dock* Preview_Dock();
 void Preview_Hide();
 bool Preview_Visible();
 int  Preview_Item();
@@ -338,6 +353,10 @@ void Search_Hotkey(bool on);
 // ------------------------------------------------------------------ components
 class MenuBar {
 public:
+    bool primary = true;        // a barra principal é a "dona" do estado; as dos outros monitores são espelhos
+    MonInfo mon;                // monitor desta barra
+    float scale = 1.0f;
+    bool fullscreen = false;    // espelhos: app em tela cheia neste monitor (a principal usa g_fullscreen)
     HWND hwnd = nullptr;
     Surface surf;
     int x = 0, y = 0, w = 0, h = 0;
@@ -405,6 +424,14 @@ struct DockItem {
 
 class Dock {
 public:
+    bool primary = true;      // Dock do monitor principal (os demais aparecem ao encostar na borda, por padrão)
+    MonInfo mon;
+    float scale = 1.0f;
+    bool fullscreen = false;  // app em tela cheia neste monitor
+    HWND topWin = nullptr;    // janela do topo avaliada por último (modo inteligente)
+    RECT workArea{};
+    int  Mode() const { return primary ? g_cfg.dockMode : (g_cfg.dockOthers == 2 ? g_cfg.dockMode : 2); }
+    void ApplyMode();
     HWND hwnd = nullptr;      // ícones (layered, recebe input)
     HWND bg = nullptr;        // blur de fundo
     HWND edge = nullptr;      // gatilho de revelar
@@ -444,7 +471,7 @@ public:
     void StartAnim();
     void ReloadIcons();
     void Show(bool show);
-    void SetMode(int mode);
+    static void SetMode(int mode); // vale para os Docks de todos os monitores
     bool HideCondition() const;
     LRESULT Handle(UINT m, WPARAM wp, LPARAM lp);
     LRESULT HandleEdge(UINT m, WPARAM wp, LPARAM lp);
@@ -473,8 +500,10 @@ public:
     struct El { int id; float x, y, w, h; };
     std::vector<El> els;
 
+    MenuBar* owner = nullptr;   // barra (monitor) onde o painel abriu
+    float scale = 1.0f;
     void Create();
-    void Toggle();
+    void Toggle(MenuBar* from = nullptr);
     void ShowPanel();
     void Hide();
     void Render();
@@ -487,6 +516,8 @@ private:
 };
 
 extern MenuBar* g_bar;
+extern std::vector<MenuBar*> g_mirrors;   // barras espelhadas (opcional)
+extern std::vector<Dock*> g_docks;        // um Dock por monitor (g_dock = o do monitor principal)
 extern Dock* g_dock;
 extern ControlCenter* g_cc;
 void AppBar_Set(HWND h, UINT edge, RECT rc, bool& reg);

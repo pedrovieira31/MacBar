@@ -597,13 +597,13 @@ Menu::Builder BuildPrefsMenu() {
             return row;
         };
         r.push_back(Menu::Header(L"Dock"));
-        r.push_back(radio(L"Sempre visível", g_cfg.dockMode == 0, [] { g_dock->SetMode(0); SaveConfig(); }));
-        r.push_back(radio(L"Ocultar com janela maximizada", g_cfg.dockMode == 1, [] { g_dock->SetMode(1); SaveConfig(); }));
-        r.push_back(radio(L"Ocultar sempre", g_cfg.dockMode == 2, [] { g_dock->SetMode(2); SaveConfig(); }));
+        r.push_back(radio(L"Sempre visível", g_cfg.dockMode == 0, [] { Dock::SetMode(0); SaveConfig(); }));
+        r.push_back(radio(L"Ocultar com janela maximizada", g_cfg.dockMode == 1, [] { Dock::SetMode(1); SaveConfig(); }));
+        r.push_back(radio(L"Ocultar sempre", g_cfg.dockMode == 2, [] { Dock::SetMode(2); SaveConfig(); }));
         r.push_back(Menu::Info(L"Tamanho dos ícones", std::to_wstring(g_cfg.iconSize) + L" px"));
         r.push_back(Menu::Slider((g_cfg.iconSize - 32) / 48.0f, 0, [](Row& row) {
             g_cfg.iconSize = 32 + (int)std::lround(row.value * 48); s_iconsDirty = true;
-            g_dock->Layout();
+            for (auto d : g_docks) d->Layout();
         }));
         r.push_back(Menu::Toggle(L"Ampliação", g_cfg.magnification > 1.01f, [](Row& row) {
             g_cfg.magnification = row.on ? 1.6f : 1.0f; s_iconsDirty = true;
@@ -615,6 +615,13 @@ Menu::Builder BuildPrefsMenu() {
             }));
         }
         r.push_back(Menu::Toggle(L"Clique no app ativo minimiza", g_cfg.clickMinimizes, [](Row& row) { g_cfg.clickMinimizes = row.on; SaveConfig(); }));
+
+        r.push_back(Menu::Sep());
+        r.push_back(Menu::Header(L"Vários monitores", Monitors().size() > 1 ? std::to_wstring(Monitors().size()) + L" monitores" : L"1 monitor"));
+        r.push_back(radio(L"Dock: mostrar ao encostar na borda", g_cfg.dockOthers == 1, [] { g_cfg.dockOthers = 1; SaveConfig(); RunLater(50, ReloadAll); }));
+        r.push_back(radio(L"Dock: igual ao monitor principal", g_cfg.dockOthers == 2, [] { g_cfg.dockOthers = 2; SaveConfig(); RunLater(50, ReloadAll); }));
+        r.push_back(radio(L"Dock: somente no principal", g_cfg.dockOthers == 0, [] { g_cfg.dockOthers = 0; SaveConfig(); RunLater(50, ReloadAll); }));
+        r.push_back(Menu::Toggle(L"Espelhar a barra superior", g_cfg.barMirror, [](Row& row) { g_cfg.barMirror = row.on; SaveConfig(); RunLater(50, ReloadAll); }));
 
         r.push_back(Menu::Sep());
         r.push_back(Menu::Header(L"Barra superior"));
@@ -657,5 +664,5 @@ void OpenPrefs() {
     s_iconsDirty = false;
     RECT a{ g_mon.left + S(8), g_mon.top, g_mon.left + S(40), g_mon.top + S((float)g_cfg.barHeight) };
     Menu::Track(BuildPrefsMenu(), a, 0, 300);
-    if (s_iconsDirty) { SaveConfig(); g_dock->ReloadIcons(); }
+    if (s_iconsDirty) { SaveConfig(); for (auto d : g_docks) d->ReloadIcons(); }
 }

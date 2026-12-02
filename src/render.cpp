@@ -133,29 +133,83 @@ static bool FontExists(const wchar_t* fam) {
     return ff.GetLastStatus() == G::Ok && ff.IsAvailable();
 }
 
-void CreateFonts() {
-    delete g_fonts.text; delete g_fonts.bold; delete g_fonts.small; delete g_fonts.smallBold;
-    delete g_fonts.icon; delete g_fonts.iconBig; delete g_fonts.tiny; delete g_fonts.big;
+static G::StringFormat* s_fmt = nullptr;
+static G::StringFormat* s_center = nullptr;
+static std::map<int, Fonts> s_fontCache;
+
+static Fonts MakeFonts() { // usa a escala ativa (g_scale)
+    Fonts f;
     const wchar_t* ui = FontExists(L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI";
     const wchar_t* uiB = FontExists(L"Segoe UI Variable Text Semibold") ? L"Segoe UI Variable Text Semibold" : L"Segoe UI Semibold";
-    g_fonts.text = MakeFont(ui, L"Segoe UI", SF(13.5f), G::FontStyleRegular);
-    g_fonts.bold = MakeFont(uiB, L"Segoe UI", SF(13.5f), FontExists(uiB) ? G::FontStyleRegular : G::FontStyleBold);
-    g_fonts.small = MakeFont(ui, L"Segoe UI", SF(11.5f), G::FontStyleRegular);
-    g_fonts.smallBold = MakeFont(uiB, L"Segoe UI", SF(12.5f), FontExists(uiB) ? G::FontStyleRegular : G::FontStyleBold);
-    g_fonts.tiny = MakeFont(ui, L"Segoe UI", SF(10.5f), G::FontStyleRegular);
-    g_fonts.big = MakeFont(ui, L"Segoe UI", SF(21), G::FontStyleRegular);
+    f.text = MakeFont(ui, L"Segoe UI", SF(13.5f), G::FontStyleRegular);
+    f.bold = MakeFont(uiB, L"Segoe UI", SF(13.5f), FontExists(uiB) ? G::FontStyleRegular : G::FontStyleBold);
+    f.small = MakeFont(ui, L"Segoe UI", SF(11.5f), G::FontStyleRegular);
+    f.smallBold = MakeFont(uiB, L"Segoe UI", SF(12.5f), FontExists(uiB) ? G::FontStyleRegular : G::FontStyleBold);
+    f.tiny = MakeFont(ui, L"Segoe UI", SF(10.5f), G::FontStyleRegular);
+    f.big = MakeFont(ui, L"Segoe UI", SF(21), G::FontStyleRegular);
     const wchar_t* ic = FontExists(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
-    g_fonts.icon = MakeFont(ic, L"Segoe UI Symbol", SF(15), G::FontStyleRegular);
-    g_fonts.iconBig = MakeFont(ic, L"Segoe UI Symbol", SF(22), G::FontStyleRegular);
-    if (!g_fonts.fmt) {
-        g_fonts.fmt = G::StringFormat::GenericTypographic()->Clone();
-        g_fonts.fmt->SetFormatFlags(g_fonts.fmt->GetFormatFlags() | G::StringFormatFlagsMeasureTrailingSpaces | G::StringFormatFlagsNoWrap);
-        g_fonts.center = G::StringFormat::GenericTypographic()->Clone();
-        g_fonts.center->SetFormatFlags(g_fonts.center->GetFormatFlags() | G::StringFormatFlagsNoWrap);
-        g_fonts.center->SetAlignment(G::StringAlignmentCenter);
-        g_fonts.center->SetLineAlignment(G::StringAlignmentCenter);
-        g_fonts.center->SetTrimming(G::StringTrimmingEllipsisCharacter);
+    f.icon = MakeFont(ic, L"Segoe UI Symbol", SF(15), G::FontStyleRegular);
+    f.iconBig = MakeFont(ic, L"Segoe UI Symbol", SF(22), G::FontStyleRegular);
+    if (!s_fmt) {
+        s_fmt = G::StringFormat::GenericTypographic()->Clone();
+        s_fmt->SetFormatFlags(s_fmt->GetFormatFlags() | G::StringFormatFlagsMeasureTrailingSpaces | G::StringFormatFlagsNoWrap);
+        s_center = G::StringFormat::GenericTypographic()->Clone();
+        s_center->SetFormatFlags(s_center->GetFormatFlags() | G::StringFormatFlagsNoWrap);
+        s_center->SetAlignment(G::StringAlignmentCenter);
+        s_center->SetLineAlignment(G::StringAlignmentCenter);
+        s_center->SetTrimming(G::StringTrimmingEllipsisCharacter);
     }
+    f.fmt = s_fmt; f.center = s_center;
+    return f;
+}
+
+Fonts FontsFor(float scale) {
+    int key = (int)std::lround(scale * 100);
+    auto it = s_fontCache.find(key);
+    if (it != s_fontCache.end()) return it->second;
+    float old = g_scale; g_scale = scale;
+    Fonts f = MakeFonts();
+    g_scale = old;
+    return s_fontCache[key] = f;
+}
+
+void CreateFonts() { g_fonts = FontsFor(g_scale); }
+
+ScaleScope::ScaleScope(float s) : oldScale(g_scale), oldFonts(g_fonts) {
+    if (std::fabs(s - g_scale) > 0.001f) { g_scale = s; g_fonts = FontsFor(s); }
+}
+ScaleScope::~ScaleScope() { g_scale = oldScale; g_fonts = oldFonts; }
+
+// ================================================================== monitores
+static float DpiScale(HMONITOR hm) {
+    UINT dx = 96, dy = 96;
+    typedef HRESULT(WINAPI* GDFM)(HMONITOR, int, UINT*, UINT*);
+    static HMODULE shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    auto fn = shcore ? (GDFM)(void*)GetProcAddress(shcore, "GetDpiForMonitor") : nullptr;
+    if (!fn || FAILED(fn(hm, 0, &dx, &dy))) { HDC dc = GetDC(nullptr); dx = GetDeviceCaps(dc, LOGPIXELSX); ReleaseDC(nullptr, dc); }
+    return dx / 96.0f;
+}
+
+MonInfo MonitorOf(HMONITOR h) {
+    MonInfo m; m.h = h;
+    MONITORINFO mi{ sizeof(mi) };
+    if (GetMonitorInfoW(h, &mi)) { m.rc = mi.rcMonitor; m.work = mi.rcWork; m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0; }
+    m.scale = DpiScale(h);
+    return m;
+}
+
+MonInfo MonitorAt(POINT pt) { return MonitorOf(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)); }
+
+static BOOL CALLBACK MonEnumCb(HMONITOR h, HDC, LPRECT, LPARAM lp) {
+    ((std::vector<MonInfo>*)lp)->push_back(MonitorOf(h));
+    return TRUE;
+}
+
+std::vector<MonInfo> Monitors() {
+    std::vector<MonInfo> v;
+    EnumDisplayMonitors(nullptr, nullptr, MonEnumCb, (LPARAM)&v);
+    std::stable_sort(v.begin(), v.end(), [](const MonInfo& a, const MonInfo& b) { return a.primary > b.primary; });
+    return v;
 }
 
 void SetupGraphics(G::Graphics& g) {
@@ -523,6 +577,8 @@ void LoadConfig() {
         int legacy = IniInt(L"Dock", L"OcultarAutomaticamente", 0);
         c.dockMode = std::clamp(IniInt(L"Dock", L"Modo", legacy ? 2 : 1), 0, 2);
     }
+    c.dockOthers    = std::clamp(IniInt(L"Monitores", L"DockOutrosMonitores", 1), 0, 2);
+    c.barMirror     = IniInt(L"Monitores", L"EspelharBarra", 0) != 0;
     c.clickMinimizes = IniInt(L"Dock", L"CliqueMinimiza", 1) != 0;
     c.origTaskbarState = IniInt(L"Interno", L"EstadoOriginalBarraTarefas", -1);
 
@@ -562,6 +618,8 @@ void SaveConfig() {
     wchar_t mg[32]; swprintf(mg, 32, L"%.2f", c.magnification);
     IniSet(L"Dock", L"Ampliacao", mg);
     IniSet(L"Dock", L"Modo", std::to_wstring(c.dockMode));
+    IniSet(L"Monitores", L"DockOutrosMonitores", std::to_wstring(c.dockOthers));
+    IniSet(L"Monitores", L"EspelharBarra", c.barMirror ? L"1" : L"0");
     WritePrivateProfileStringW(L"Dock", L"OcultarAutomaticamente", nullptr, ConfigPath().c_str());
     IniSet(L"Dock", L"CliqueMinimiza", c.clickMinimizes ? L"1" : L"0");
 }
