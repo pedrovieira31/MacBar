@@ -1,8 +1,14 @@
-# MacBar 2.3
+# MacBar 2.3.1
 
 Barra superior e Dock no estilo do macOS para Windows 10 e 11.
 
 O app é nativo (C++/Win32 + GDI+). Não usa .NET, Electron nem WebView, e não precisa de instalação: é um único `.exe`.
+
+## Novidades da versão 2.3.1
+
+- **Clique na mídia abre o app certo de forma consistente**: a busca agora considera o ID do app gravado na janela (Firefox e apps instalados pelo navegador), janelas em outras áreas de trabalho virtuais e a aba com o título da música. Se o app estiver só na bandeja (Spotify, Discord...), ele é reaberto e mostra a janela. A troca de primeiro plano também ficou mais robusta.
+- **A Central de Controle mostra a mídia que está tocando de fato**: se a sessão "atual" do Windows estiver pausada e outra estiver tocando, vale a que toca.
+- **Barras de "Tocando" animadas**: quatro barras sobem e descem em alturas aleatórias com movimento de mola suave. A animação só roda com o painel aberto e a mídia tocando, e cada quadro redesenha apenas a área das barras.
 
 ## Novidades da versão 2.3
 

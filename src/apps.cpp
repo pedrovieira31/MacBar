@@ -75,6 +75,8 @@ static std::wstring WindowAumid(HWND h) {
     return r;
 }
 
+std::wstring WindowAppId(HWND h) { return WindowAumid(h); }
+
 struct FrameChildCtx { DWORD hostPid; DWORD found; };
 static BOOL CALLBACK FrameChild(HWND c, LPARAM lp) {
     auto ctx = (FrameChildCtx*)lp;

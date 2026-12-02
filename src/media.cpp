@@ -133,6 +133,15 @@ G::Bitmap* LoadArt(void* props) {
     return out;
 }
 
+int Status(void* sess) {
+    int st = 0;
+    void* pi0 = nullptr;
+    VCall(sess, 9, &pi0);                   // GetPlaybackInfo
+    if (void* pi = As(pi0, IID_PlaybackInfo)) { VCall(pi, 7, &st); Rel(pi); } // get_PlaybackStatus
+    Rel(pi0);
+    return st;
+}
+
 void Query(MediaInfo& out, bool& artChanged) {
     out = MediaInfo{};
     artChanged = false;
@@ -142,14 +151,27 @@ void Query(MediaInfo& out, bool& artChanged) {
     VCall(mgr, 6, &sess0);                  // GetCurrentSession
     void* sess = As(sess0, IID_Session);
     Rel(sess0);
+    // A sessão "atual" do Windows nem sempre é a que está tocando (ex.: Spotify pausado e um vídeo tocando
+    // no navegador). Se ela não estiver tocando, usa a primeira sessão que estiver.
+    if (!sess || Status(sess) != 4) {
+        void* list = nullptr;
+        if (SUCCEEDED(VCall(mgr, 7, &list)) && list) { // GetSessions -> IVectorView<Session>
+            UINT32 n = 0; VCall(list, 7, &n);       // get_Size
+            for (UINT32 i = 0; i < n && i < 32; ++i) {
+                void* s0 = nullptr;
+                if (FAILED(VCall(list, 6, i, &s0)) || !s0) continue; // GetAt
+                void* s = As(s0, IID_Session); Rel(s0);
+                if (s && Status(s) == 4) { Rel(sess); sess = s; break; }
+                Rel(s);
+            }
+            Rel(list);
+        }
+    }
     if (!sess) { if (!s_lastKey.empty()) { s_lastKey.clear(); artChanged = true; } return; }
     HSTR hs = nullptr;
     VCall(sess, 6, &hs);                    // get_SourceAppUserModelId
     out.aumid = Str(hs);
-    void* pi0 = nullptr;
-    VCall(sess, 9, &pi0);                   // GetPlaybackInfo
-    if (void* pi = As(pi0, IID_PlaybackInfo)) { int st = 0; VCall(pi, 7, &st); out.status = st; Rel(pi); } // get_PlaybackStatus
-    Rel(pi0);
+    out.status = Status(sess);
     void* op = nullptr;
     VCall(sess, 7, &op);                    // TryGetMediaPropertiesAsync
     void* props0 = AwaitResult(op, 3000);

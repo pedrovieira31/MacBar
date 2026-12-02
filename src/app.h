@@ -34,7 +34,7 @@ namespace Gdiplus { using std::min; using std::max; }
 namespace G = Gdiplus;
 
 #define APP_NAME L"MacBar"
-#define APP_VERSION L"2.3.0"
+#define APP_VERSION L"2.3.1"
 
 enum : UINT {
     WM_APP_NET = WM_APP + 1,
@@ -284,6 +284,7 @@ struct WinInfo {
 };
 std::vector<WinInfo> EnumAppWindows();
 bool GetWindowInfoEx(HWND h, WinInfo& out);
+std::wstring WindowAppId(HWND h);   // AUMID gravado na própria janela (vazio se não houver)
 std::wstring GetAppDisplayName(const std::wstring& exePath, const std::wstring& aumid);
 G::Bitmap* LoadIconBitmap(const std::wstring& parsing, int size);
 G::Bitmap* LoadRecycleBinIcon(int size, bool& full);
@@ -512,6 +513,9 @@ private:
     int  ElAt(int px, int py);
     void Activate(int id, int px, int py);
     void SliderSet(int id, int px);
+    bool barsAnim = false;
+    void UpdateBarsTimer();
+    void RenderBars();
     RECT ElScreenRect(int id);
 };
 

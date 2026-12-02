@@ -1,5 +1,7 @@
 // Central de Controle: Wi-Fi, Bluetooth, modo escuro, mídia, atalhos, brilho e volume.
 #include "app.h"
+#include <tlhelp32.h>
+#include <dwmapi.h>
 
 enum ElId { E_WIFI = 1, E_BT, E_DARK, E_MEDIA, E_PREV, E_PLAY, E_NEXT, E_DND, E_SHOT, E_PROJECT, E_LOCK,
             E_BRIGHT, E_VOL, E_MUTE, E_SETTINGS };
@@ -53,6 +55,7 @@ void ControlCenter::Hide() {
     hiddenAt = GetTickCount64();
     if (GetCapture() == hwnd) ReleaseCapture();
     KillTimer(hwnd, 1);
+    KillTimer(hwnd, 2); barsAnim = false;
     ShowWindow(hwnd, SW_HIDE);
     surf.Free(); // devolve a memória enquanto fechado
     if (owner) owner->Render();
@@ -80,9 +83,49 @@ static void MediaPauseSmall(G::Graphics& g, const G::Color& c, float cx, float c
     FillRoundRect(g, c, cx - SF(3.5f), cy - SF(4), SF(2.5f), SF(8), SF(0.8f));
     FillRoundRect(g, c, cx + SF(1), cy - SF(4), SF(2.5f), SF(8), SF(0.8f));
 }
-static void MediaBars(G::Graphics& g, const G::Color& c, float cx, float cy) { // "equalizador" de tocando
-    const float hs[] = { 5, 9, 6 };
-    for (int i = 0; i < 3; ++i) FillRoundRect(g, c, cx - SF(4.5f) + i * SF(3.4f), cy + SF(4) - SF(hs[i]), SF(2.2f), SF(hs[i]), SF(1));
+// ---- "equalizador" de tocando: barras com alturas aleatórias e movimento de mola (suave, com leve rebote)
+namespace {
+constexpr int kBars = 4;
+struct Bar { float h = 0.3f, v = 0, target = 0.6f; float nextIn = 0; };
+Bar s_bars[kBars];
+LARGE_INTEGER s_barTick{};
+G::RectF s_barsRc;          // área das barras na superfície (px), para redesenhar só ela
+bool s_barsShown = false;
+unsigned s_rng = 0x9E3779B9u;
+float Rand01() { s_rng ^= s_rng << 13; s_rng ^= s_rng >> 17; s_rng ^= s_rng << 5; return (s_rng & 0xFFFFFF) / float(0xFFFFFF); }
+
+void StepBars() {
+    LARGE_INTEGER now, fr; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&fr);
+    float dt = s_barTick.QuadPart ? (float)(now.QuadPart - s_barTick.QuadPart) / fr.QuadPart : 0.016f;
+    s_barTick = now;
+    dt = std::clamp(dt, 0.001f, 0.05f);
+    for (auto& b : s_bars) {
+        b.nextIn -= dt;
+        if (b.nextIn <= 0) { // novo alvo aleatório em intervalos irregulares (ritmo de música, não de metrônomo)
+            float t = Rand01();
+            b.target = 0.18f + 0.82f * t * t * (3 - 2 * t) * (0.55f + 0.45f * Rand01());
+            if (Rand01() < 0.18f) b.target = 0.9f + 0.1f * Rand01(); // "batida" ocasional
+            b.nextIn = 0.09f + 0.22f * Rand01();
+        }
+        const float k = 170.0f, c = 2.0f * std::sqrt(k) * 0.62f; // mola levemente subamortecida
+        for (int sub = 0; sub < 2; ++sub) { // dois subpassos: estável mesmo se um quadro atrasar
+            float h2 = dt / 2;
+            float a = k * (b.target - b.h) - c * b.v;
+            b.v += a * h2; b.h += b.v * h2;
+        }
+        b.h = std::clamp(b.h, 0.08f, 1.05f);
+    }
+}
+}
+
+static void MediaBars(G::Graphics& g, const G::Color& c, float cx, float cy) {
+    const float bw = SF(2.2f), step = SF(3.2f), maxH = SF(11), minH = SF(2.2f);
+    float x0 = cx - SF(5.5f), bottom = cy + SF(5.5f);
+    for (int i = 0; i < kBars; ++i) {
+        float hh = minH + (maxH - minH) * std::min(1.0f, s_bars[i].h);
+        FillRoundRect(g, c, x0 + i * step, bottom - hh, bw, hh, bw / 2);
+    }
+    s_barsRc = G::RectF(x0 - SF(1), bottom - maxH - SF(1.5f), step * (kBars - 1) + bw + SF(2), maxH + SF(3));
 }
 static void MediaNote(G::Graphics& g, const G::Color& c, float cx, float cy) {
     G::SolidBrush b(c);
@@ -100,6 +143,46 @@ static void DarkModeIcon(G::Graphics& g, const G::Color& c, float cx, float cy) 
     g.DrawEllipse(&p, cx - r, cy - r, r * 2, r * 2);
     G::SolidBrush b(c);
     g.FillPie(&b, cx - r, cy - r, r * 2, r * 2, 270, 180);
+}
+
+// ------------------------------------------------------------------ animação das barras de "tocando"
+// ~60 quadros/s só enquanto o painel está aberto e a mídia tocando; cada quadro redesenha apenas
+// o pedacinho das barras e envia só essa área ao DWM.
+void ControlCenter::UpdateBarsTimer() {
+    bool want = visible && s_barsShown;
+    if (want == barsAnim) return;
+    barsAnim = want;
+    if (want) { s_barTick.QuadPart = 0; SetTimer(hwnd, 2, 15, nullptr); }
+    else KillTimer(hwnd, 2);
+}
+
+void ControlCenter::RenderBars() {
+    if (!visible || !s_barsShown || !surf.bits) { UpdateBarsTimer(); return; }
+    ScaleScope ss(scale);
+    StepBars();
+    const Theme& t = g_theme;
+    G::Bitmap* bmp = surf.Wrap(w, h);
+    {
+        G::Graphics g(bmp);
+        SetupGraphics(g);
+        // área em pixels inteiros: sem bordas meio-apagadas pelo antisserrilhado
+        float l = std::floor(s_barsRc.X), tp = std::floor(s_barsRc.Y);
+        G::RectF rc(l, tp, std::ceil(s_barsRc.X + s_barsRc.Width) - l, std::ceil(s_barsRc.Y + s_barsRc.Height) - tp);
+        G::RectF bars = s_barsRc;
+        g.SetClip(rc);
+        // recompõe o fundo exatamente como no desenho completo: painel + bloco de mídia
+        g.SetCompositingMode(G::CompositingModeSourceCopy);
+        G::SolidBrush clear(G::Color(0, 0, 0, 0));
+        g.FillRectangle(&clear, rc);
+        g.SetCompositingMode(G::CompositingModeSourceOver);
+        FillRoundRect(g, t.panelTint, 0, 0, (float)w, (float)h, SF(kR));
+        for (auto& e : els) if (e.id == E_MEDIA) FillRoundRect(g, t.tile, e.x, e.y, e.w, e.h, SF(18));
+        MediaBars(g, t.accent, bars.X + SF(1) + SF(5.5f), bars.Y + SF(1.5f) + SF(11) - SF(5.5f));
+    }
+    delete bmp;
+    RECT dirty{ (LONG)std::floor(s_barsRc.X) - 1, (LONG)std::floor(s_barsRc.Y) - 1,
+                (LONG)std::ceil(s_barsRc.X + s_barsRc.Width) + 1, (LONG)std::ceil(s_barsRc.Y + s_barsRc.Height) + 1 };
+    surf.PresentDirty(hwnd, x, y, w, h, dirty);
 }
 
 void ControlCenter::Render() {
@@ -169,11 +252,13 @@ void ControlCenter::Render() {
             }
             float rx = SF(X + 70), rw = SF(W - 78);
             bool playing = md.status == 4;
+            s_barsShown = false;
             if (md.has) {
                 DrawTextAt(g, Ellipsize(md.app.empty() ? L"Mídia" : md.app, g_fonts.small, rw), g_fonts.small, dim, rx, SF(Y + 26));
                 G::Color sc = playing ? t.accent : dim;
                 if (playing) MediaBars(g, sc, rx + SF(5), SF(Y + 44)); else MediaPauseSmall(g, sc, rx + SF(5), SF(Y + 44));
-                DrawTextAt(g, playing ? L"Tocando" : md.status == 5 ? L"Pausado" : L"Parado", g_fonts.tiny, sc, rx + SF(14), SF(Y + 44));
+                s_barsShown = playing;
+                DrawTextAt(g, playing ? L"Tocando" : md.status == 5 ? L"Pausado" : L"Parado", g_fonts.tiny, sc, rx + SF(16), SF(Y + 44));
                 float tw = SF(W - 24);
                 DrawTextAt(g, Ellipsize(md.title.empty() ? L"Sem título" : md.title, g_fonts.smallBold, tw), g_fonts.smallBold, t.text, SF(X + 12), SF(Y + 80));
                 if (!md.artist.empty()) DrawTextAt(g, Ellipsize(md.artist, g_fonts.small, tw), g_fonts.small, dim, SF(X + 12), SF(Y + 97));
@@ -248,6 +333,7 @@ void ControlCenter::Render() {
     }
     delete bmp;
     surf.Present(hwnd, x, y, w, h);
+    UpdateBarsTimer();
 }
 
 int ControlCenter::ElAt(int px, int py) {
@@ -275,33 +361,140 @@ RECT ControlCenter::ElScreenRect(int id) {
     return RECT{ x, y, x + w, y + h };
 }
 
-// Traz para a frente o app que está tocando (para navegadores, prefere a janela/aba com o título da mídia).
+// ------------------------------------------------------------------ abrir o app que está tocando
+// O SMTC informa só um "AUMID" de origem, em formatos variados:
+//   app da Store  "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"   Win32  "Spotify.exe"
+//   Chrome/Edge   "Chrome" / "MSEdge" (PWA: "Chrome._crx_...")      Firefox  hash de 16 hex ("308046B0AF4A39CB")
+// Para cada janela de app comparamos AUMID do processo e da janela, nome do executável e título.
+static std::wstring StripExe(std::wstring s) {
+    s = ToLower(s);
+    size_t sl = s.find_last_of(L"\\/"); if (sl != std::wstring::npos) s = s.substr(sl + 1);
+    if (s.size() > 4 && s.compare(s.size() - 4, 4, L".exe") == 0) s.resize(s.size() - 4);
+    return s;
+}
+static bool IsHexId(const std::wstring& a) {
+    if (a.size() != 16) return false;
+    for (wchar_t c : a) if (!iswxdigit(c)) return false;
+    return true;
+}
+static bool IsFirefoxLike(const std::wstring& exe) {
+    return exe == L"firefox" || exe == L"librewolf" || exe == L"waterfox" || exe == L"floorp" || exe == L"zen" || exe == L"thunderbird";
+}
+
+struct MediaMatch {
+    std::wstring aumid, aLow, base, title;
+    HWND best = nullptr; int bestScore = 0;
+};
+
+static int MatchScore(const MediaMatch& mm, const WinInfo& w, HWND h) {
+    int score = 0;
+    if (!w.aumid.empty() && _wcsicmp(w.aumid.c_str(), mm.aumid.c_str()) == 0) score = 6;
+    else {
+        std::wstring wa = WindowAppId(h);
+        if (!wa.empty() && _wcsicmp(wa.c_str(), mm.aumid.c_str()) == 0) score = 6;   // Firefox, PWAs
+    }
+    if (score == 0 && !w.exeName.empty()) {
+        std::wstring e = StripExe(w.exeName);
+        if (!e.empty() && !mm.base.empty()) {
+            if (e == mm.base) score = 4;                                                // "Spotify.exe", "MSEdge"
+            else if (mm.base.compare(0, e.size() + 1, e + L".") == 0) score = 3;       // "chrome._crx_..."
+            else if (IsHexId(mm.aumid) && IsFirefoxLike(e)) score = 3;                 // hash do Firefox
+        }
+    }
+    if (mm.title.size() >= 2) {
+        std::wstring t = ToLower(WindowTitle(h));
+        if (t.find(mm.title) != std::wstring::npos) score += 3;   // a aba/janela com a música
+    }
+    return score;
+}
+
+static BOOL CALLBACK MediaEnum(HWND h, LPARAM lp) {
+    auto mm = (MediaMatch*)lp;
+    if (!IsWindowVisible(h) || IsOwnWindow(h) || IsDesktopOrShell(h)) return TRUE;
+    LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    bool appw = (ex & WS_EX_APPWINDOW) != 0;
+    if (((ex & WS_EX_TOOLWINDOW) || GetWindow(h, GW_OWNER)) && !appw) return TRUE;
+    if (GetWindowTextLengthW(h) == 0) return TRUE;
+    // janelas em outra área de trabalho virtual ficam "cloaked" pelo shell: valem, ativá-las troca de área de trabalho
+    int cloaked = 0;
+    DwmGetWindowAttribute(h, 14 /*DWMWA_CLOAKED*/, &cloaked, sizeof(cloaked));
+    if (cloaked && cloaked != 2 /*DWM_CLOAKED_SHELL*/) return TRUE;
+    WinInfo w; GetWindowInfoEx(h, w);
+    if (cloaked && w.exeName.empty()) return TRUE;  // moldura UWP sem app dentro
+    int score = MatchScore(*mm, w, h);
+    if (score < 3) return TRUE;
+    if (!cloaked) score += 1;                        // prefere a área de trabalho atual
+    if (score > mm->bestScore) { mm->bestScore = score; mm->best = h; } // empate: fica a mais ao topo (ordem Z)
+    return TRUE;
+}
+
+// Garante que a janela venha para a frente mesmo com o bloqueio de primeiro plano do Windows.
+static bool BringToFront(HWND h) {
+    if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+    auto ok = [h] { HWND f = GetForegroundWindow(); return f == h || GetAncestor(f, GA_ROOTOWNER) == h; };
+    SetForegroundWindow(h);
+    if (ok()) return true;
+    // ainda somos o primeiro plano (o painel): um Alt "vazio" libera a troca sem afetar outro app
+    if (IsOwnWindow(GetForegroundWindow())) {
+        INPUT in[2]{};
+        in[0].type = in[1].type = INPUT_KEYBOARD;
+        in[0].ki.wVk = in[1].ki.wVk = VK_MENU;
+        in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, in, sizeof(INPUT));
+        SetForegroundWindow(h);
+        if (ok()) return true;
+    }
+    DWORD me = GetCurrentThreadId(), fgT = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    if (fgT && fgT != me) AttachThreadInput(me, fgT, TRUE);
+    BringWindowToTop(h);
+    SetForegroundWindow(h);
+    if (fgT && fgT != me) AttachThreadInput(me, fgT, FALSE);
+    if (ok()) return true;
+    ActivateWindow(h); // último recurso: SwitchToThisWindow
+    return ok();
+}
+
+// Processo em execução com esse nome de executável (app que fechou para a bandeja, sem janela visível).
+static std::wstring RunningExePath(const std::wstring& base) {
+    if (base.empty()) return L"";
+    std::wstring path;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return L"";
+    PROCESSENTRY32W pe{ sizeof(pe) };
+    for (BOOL more = Process32FirstW(snap, &pe); more && path.empty(); more = Process32NextW(snap, &pe)) {
+        if (StripExe(pe.szExeFile) != base) continue;
+        if (HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID)) {
+            wchar_t buf[1024]; DWORD n = 1024;
+            if (QueryFullProcessImageNameW(hp, 0, buf, &n)) path.assign(buf, n);
+            CloseHandle(hp);
+        }
+    }
+    CloseHandle(snap);
+    return path;
+}
+
+static bool ShellRun(const std::wstring& file) {
+    SHELLEXECUTEINFOW sei{ sizeof(sei) };
+    sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC; sei.lpFile = file.c_str(); sei.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&sei) != FALSE;
+}
+
+// Traz para a frente o app que está tocando (nos navegadores, a janela com a aba da mídia).
 static void OpenMediaApp() {
     const MediaInfo& m = g_media;
     if (m.aumid.empty() && m.title.empty()) return;
-    std::wstring a = ToLower(m.aumid), base = a;
-    size_t sl = base.find_last_of(L"\\/"); if (sl != std::wstring::npos) base = base.substr(sl + 1);
-    if (base.size() > 4 && base.compare(base.size() - 4, 4, L".exe") == 0) base.resize(base.size() - 4);
-    std::wstring title = ToLower(m.title);
-    HWND best = nullptr; int bestScore = 0;
-    for (auto& w : EnumAppWindows()) {
-        int score = 0;
-        if (!w.aumid.empty() && _wcsicmp(w.aumid.c_str(), m.aumid.c_str()) == 0) score = 3;
-        else {
-            std::wstring e = w.exeName;
-            if (e.size() > 4) e.resize(e.size() - 4);
-            if (!e.empty() && !base.empty() && (e == base || a.find(e) != std::wstring::npos)) score = 2;
-        }
-        bool titleHit = !title.empty() && ToLower(WindowTitle(w.hwnd)).find(title) != std::wstring::npos;
-        if (titleHit) score += 2;
-        if (score > bestScore) { bestScore = score; best = w.hwnd; }
-    }
-    if (best) { ActivateWindow(best); return; }
-    if (a.find(L'!') != std::wstring::npos) { OpenUri(L"shell:AppsFolder\\" + m.aumid); return; }
-    if (base.size() && a.size() > 4 && a.compare(a.size() - 4, 4, L".exe") == 0) {
-        SHELLEXECUTEINFOW sei{ sizeof(sei) }; sei.fMask = SEE_MASK_FLAG_NO_UI; sei.lpFile = m.aumid.c_str(); sei.nShow = SW_SHOWNORMAL;
-        ShellExecuteExW(&sei);
-    }
+    MediaMatch mm;
+    mm.aumid = m.aumid; mm.aLow = ToLower(m.aumid); mm.base = StripExe(m.aumid); mm.title = ToLower(m.title);
+    if (mm.aLow.find(L'!') != std::wstring::npos) mm.base.clear(); // app da Store: só o AUMID identifica
+    EnumWindows(MediaEnum, (LPARAM)&mm);
+    if (mm.best && BringToFront(mm.best)) return;
+    // sem janela: app na bandeja ou janela fechada. Reabrir faz apps de instância única (Spotify, Discord...)
+    // mostrarem a janela existente.
+    if (mm.aLow.find(L'!') != std::wstring::npos) { ShellRun(L"shell:AppsFolder\\" + m.aumid); return; }
+    std::wstring exe = RunningExePath(mm.base);
+    if (!exe.empty() && ShellRun(exe)) return;
+    if (m.aumid.find(L'\\') != std::wstring::npos && GetFileAttributesW(m.aumid.c_str()) != INVALID_FILE_ATTRIBUTES && ShellRun(m.aumid)) return;
+    if (!m.aumid.empty() && !IsHexId(m.aumid)) ShellRun(L"shell:AppsFolder\\" + m.aumid); // "Chrome", "MSEdge"...
 }
 
 void ControlCenter::Activate(int id, int px, int py) {
@@ -320,7 +513,7 @@ void ControlCenter::Activate(int id, int px, int py) {
         else { RECT a = ElScreenRect(E_BT); hideAndRestore(); RunLater(10, [a] { g_bar->OpenDropdown(MenuBar::K_BT, a); }); }
         break;
     case E_DARK: dark = !dark; SetDarkMode(dark); Render(); break;
-    case E_MEDIA: if (g_media.has) { Hide(); OpenMediaApp(); } break;
+    case E_MEDIA: if (g_media.has) { OpenMediaApp(); Hide(); } break; // ativa antes de esconder: ainda temos o primeiro plano
     case E_PREV: SendKeys({ VK_MEDIA_PREV_TRACK }); RunLater(400, [this] { if (visible) Media_Refresh([this] { if (visible) Render(); }); }); break;
     case E_PLAY:
         SendKeys({ VK_MEDIA_PLAY_PAUSE });
@@ -385,6 +578,7 @@ LRESULT ControlCenter::Handle(UINT m, WPARAM wp, LPARAM lp) {
     case WM_CAPTURECHANGED: dragEl = -1; return 0;
     case WM_TIMER:
         if (wp == 1 && visible) Media_Refresh([this] { if (visible) Render(); });
+        else if (wp == 2) RenderBars();
         return 0;
     case WM_APP_BRIGHTNESS: bright = (int)wp - 1; Render(); return 0;
     }
