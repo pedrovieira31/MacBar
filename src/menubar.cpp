@@ -267,9 +267,12 @@ void MenuBar::Render() {
                 if (ic->promoted != 0 && (int)trayShown.size() < limit) trayShown.push_back(ic);
                 else trayOverflow.push_back(ic);
             }
+            float trayRight = rx;
             {
                 float l = rx - SF(12);
                 right.push_back({ K_TRAYMORE, 0, RECT{ (LONG)(l - SF(6)), 0, (LONG)(rx + SF(6)), (LONG)h } });
+                // ícones ocultos "ficam" na setinha: é ali que os menus deles devem abrir
+                if (primary) for (auto ic : trayOverflow) ic->rc = RECT{ x + (LONG)(l - SF(6)), y, x + (LONG)(rx + SF(6)), y + h };
                 rx = l - SF(12);
             }
             bool more = true;
@@ -280,6 +283,7 @@ void MenuBar::Render() {
                 rx = l - gap;
             }
             if (!trayShown.empty() || more) rx -= SF(4);
+            if (primary) Tray_SetGeometry(RECT{ x, y, x + w, y + h }, RECT{ x + (LONG)rx, y, x + (LONG)trayRight + (LONG)SF(6), y + h });
         }
         float rightStart = rx + SF(15);
 

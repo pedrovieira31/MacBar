@@ -2,6 +2,9 @@
 // Os apps chamam Shell_NotifyIcon, que procura a janela "Shell_TrayWnd" e envia WM_COPYDATA.
 // Criamos a nossa "Shell_TrayWnd" acima da do Explorer: recebemos os ícones, desenhamos na barra
 // e repassamos tudo ao Explorer (que continua com o estado correto e mostra as notificações).
+// Perguntas sobre a posição da barra de tarefas (GetWindowRect da "Shell_TrayWnd", ABM_GETTASKBARPOS,
+// Shell_NotifyIconGetRect) são respondidas com a NOSSA barra no topo: assim os menus e janelas que os apps
+// abrem a partir da bandeja aparecem embaixo da barra, e não na borda inferior onde ficava a do Windows.
 #include "app.h"
 
 namespace {
@@ -11,11 +14,18 @@ struct NID32 { // formato "32 bits" que o shell32 envia (handles como DWORD)
     WCHAR szInfoTitle[64]; DWORD dwInfoFlags; GUID guidItem; DWORD hBalloonIcon;
 };
 struct TRAYDATA { DWORD dwSignature; DWORD dwMessage; NID32 nid; };
+struct APPBARDATA3264 { DWORD cbSize; DWORD hWnd; UINT uCallbackMessage; UINT uEdge; RECT rc; DWORD64 lParam; };
+struct TRAYAPPBARDATA { APPBARDATA3264 abd; DWORD dwMessage; DWORD hSharedMemory; DWORD dwProcessId; };
 struct ICONIDENT { DWORD dwMagic; DWORD dwMessage; DWORD cbSize; DWORD dwPadding; DWORD64 hWnd; UINT uID; GUID guidItem; };
 const DWORD kMagic = 0x34753423;
 
-HWND s_tray = nullptr;
+HWND s_tray = nullptr, s_notify = nullptr;
 std::vector<TrayIcon*> s_icons;
+// Itens removidos ficam guardados alguns segundos antes de liberar a memória: um menu aberto
+// ou a barra podem ainda ter o ponteiro/bitmap (liberar na hora derrubava o MacBar).
+std::vector<TrayIcon*> s_grave;
+std::vector<std::pair<G::Bitmap*, ULONGLONG>> s_oldBmps;
+RECT s_barRc{}, s_areaRc{};
 ULONGLONG s_broadcastAt = 0;
 int s_bmpSize = 0;
 
@@ -30,11 +40,33 @@ TrayIcon* Find(const NID32& n) {
     return nullptr;
 }
 
+void RetireBmp(G::Bitmap*& b) {
+    if (b) s_oldBmps.push_back({ b, GetTickCount64() });
+    b = nullptr;
+}
+
 void Remove(TrayIcon* ic) {
     s_icons.erase(std::remove(s_icons.begin(), s_icons.end(), ic), s_icons.end());
     if (ic->hicon && ic->ownsIcon) DestroyIcon(ic->hicon);
-    delete ic->bmp;
-    delete ic;
+    ic->hicon = nullptr; ic->ownsIcon = false;
+    ic->dead = true; ic->deadAt = GetTickCount64();
+    s_grave.push_back(ic); // o bitmap continua com ele até a liberação
+}
+
+void FreeIcon(TrayIcon* ic) { delete ic->bmp; delete ic; }
+
+// Libera o que foi removido há mais de alguns segundos, nunca com um menu aberto.
+void Sweep(bool all) {
+    if (!all && Menu::IsOpen()) return;
+    ULONGLONG now = GetTickCount64();
+    for (size_t i = 0; i < s_grave.size();) {
+        if (all || now - s_grave[i]->deadAt > 5000) { FreeIcon(s_grave[i]); s_grave.erase(s_grave.begin() + i); }
+        else ++i;
+    }
+    for (size_t i = 0; i < s_oldBmps.size();) {
+        if (all || now - s_oldBmps[i].second > 5000) { delete s_oldBmps[i].first; s_oldBmps.erase(s_oldBmps.begin() + i); }
+        else ++i;
+    }
 }
 
 void Fill(TrayIcon* ic, const NID32& n, DWORD avail) {
@@ -48,7 +80,8 @@ void Fill(TrayIcon* ic, const NID32& n, DWORD avail) {
         HICON copy = src ? CopyIcon(src) : nullptr;
         ic->hicon = copy ? copy : src; // se a cópia falhar, usa o handle do app enquanto ele existir
         ic->ownsIcon = copy != nullptr;
-        delete ic->bmp; ic->bmp = nullptr;
+        RetireBmp(ic->bmp); // pode estar na tela num menu aberto
+
     }
     if ((n.uFlags & NIF_TIP) && avail >= offsetof(NID32, dwState)) {
         WCHAR tip[129]; memcpy(tip, n.szTip, sizeof(n.szTip)); tip[128] = 0;
@@ -129,6 +162,24 @@ LRESULT Forward(UINT m, WPARAM wp, LPARAM lp) {
     return (LRESULT)r;
 }
 
+// ABM_GETTASKBARPOS: o Explorer escreve a posição da barra dele (embaixo, escondida) na memória
+// compartilhada do app que perguntou; trocamos pela nossa barra no topo.
+void PatchTaskbarPos(DWORD hShared, DWORD pid) {
+    typedef void*(WINAPI * LockFn)(HANDLE, DWORD);
+    typedef BOOL(WINAPI * UnlockFn)(void*);
+    static HMODULE shl = LoadLibraryExW(L"shlwapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static LockFn lock = shl ? (LockFn)(void*)GetProcAddress(shl, "SHLockShared") : nullptr;
+    static UnlockFn unlock = shl ? (UnlockFn)(void*)GetProcAddress(shl, "SHUnlockShared") : nullptr;
+    if (shl && !lock) lock = (LockFn)(void*)GetProcAddress(shl, MAKEINTRESOURCEA(8));
+    if (shl && !unlock) unlock = (UnlockFn)(void*)GetProcAddress(shl, MAKEINTRESOURCEA(9));
+    if (!lock || !unlock) return;
+    auto d = (APPBARDATA3264*)lock((HANDLE)(ULONG_PTR)hShared, pid);
+    if (!d) return;
+    d->uEdge = ABE_TOP;
+    d->rc = s_barRc;
+    unlock(d);
+}
+
 LRESULT CALLBACK TrayProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_COPYDATA && lp) {
         auto cds = (COPYDATASTRUCT*)lp;
@@ -147,11 +198,21 @@ LRESULT CALLBACK TrayProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 for (auto ic : s_icons) {
                     bool match = (ic->hasGuid && IsEqualGUID(ic->guid, id->guidItem)) ||
                                  (ic->hwnd == (HWND)(ULONG_PTR)id->hWnd && ic->uid == id->uID);
-                    if (match && ic->rc.right > ic->rc.left) {
-                        if (id->dwMessage == 1) return MAKELONG(ic->rc.left, ic->rc.top);
-                        if (id->dwMessage == 2) return MAKELONG(ic->rc.right, ic->rc.bottom);
-                    }
+                    if (!match) continue;
+                    // ícone na barra: a posição dele; ícone oculto: a área da bandeja (nunca a barra do Windows)
+                    RECT r = ic->rc.right > ic->rc.left ? ic->rc : s_areaRc;
+                    if (r.right <= r.left) break;
+                    if (id->dwMessage == 1) return MAKELONG(r.left, r.top);
+                    if (id->dwMessage == 2) return MAKELONG(r.right, r.bottom);
                 }
+            }
+        }
+        if (cds->dwData == 0 && cds->lpData && cds->cbData >= sizeof(APPBARDATA3264) + 12) {
+            auto ab = (TRAYAPPBARDATA*)cds->lpData;
+            if (ab->dwMessage == ABM_GETTASKBARPOS && ab->hSharedMemory && s_barRc.right > s_barRc.left) {
+                LRESULT r = Forward(m, wp, lp);
+                PatchTaskbarPos(ab->hSharedMemory, ab->dwProcessId);
+                return r ? r : TRUE;
             }
         }
         return Forward(m, wp, lp); // AppBars (dwData 0) e o resto continuam com o Explorer
@@ -175,10 +236,17 @@ void Tray_Init() {
     WNDCLASSEXW wc{ sizeof(wc) };
     wc.lpfnWndProc = TrayProc; wc.hInstance = g_hInst; wc.lpszClassName = L"Shell_TrayWnd";
     RegisterClassExW(&wc);
-    RECT r{ 0, 0, 0, 0 };
-    if (HWND ex = ExplorerTray()) GetWindowRect(ex, &r);
+    // a janela fica invisível, mas o retângulo dela é o da nossa barra: há apps que posicionam os menus
+    // com GetWindowRect("Shell_TrayWnd") / da filha "TrayNotifyWnd"
+    RECT r = s_barRc;
+    if (r.right <= r.left && g_bar) r = RECT{ g_bar->x, g_bar->y, g_bar->x + g_bar->w, g_bar->y + g_bar->h };
     s_tray = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"", WS_POPUP,
                              r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, g_hInst, nullptr);
+    WNDCLASSEXW wn{ sizeof(wn) };
+    wn.lpfnWndProc = DefWindowProcW; wn.hInstance = g_hInst; wn.lpszClassName = L"TrayNotifyWnd";
+    RegisterClassExW(&wn);
+    s_notify = CreateWindowExW(0, wn.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, s_tray, nullptr, g_hInst, nullptr);
+    if (s_areaRc.right > s_areaRc.left) { RECT b = s_barRc, a = s_areaRc; s_barRc = RECT{}; Tray_SetGeometry(b, a); }
     ChangeWindowMessageFilterEx(s_tray, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
     SetWindowPos(s_tray, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     RunLater(300, [] { Broadcast(); });
@@ -188,8 +256,23 @@ void Tray_Rebroadcast() { if (s_tray) { Tray_Maintain(); Broadcast(); } }
 void Tray_RefreshPromoted() { s_promotedDirty = true; }
 
 void Tray_Shutdown() {
-    if (s_tray) { DestroyWindow(s_tray); s_tray = nullptr; }
+    if (s_tray) { DestroyWindow(s_tray); s_tray = s_notify = nullptr; }
     while (!s_icons.empty()) Remove(s_icons.back());
+    if (!Menu::IsOpen()) Sweep(true); // com um menu aberto, a limpeza fica para depois
+}
+
+void Tray_SetGeometry(const RECT& bar, const RECT& area) {
+    static RECT applied{};
+    bool same = EqualRect(&bar, &s_barRc) && EqualRect(&area, &s_areaRc) && EqualRect(&area, &applied);
+    s_barRc = bar; s_areaRc = area;
+    if (!s_tray || same) return; // chamado a cada desenho da barra: só mexe nas janelas quando algo mudou
+    applied = area;
+    RECT cur; GetWindowRect(s_tray, &cur);
+    if (!EqualRect(&cur, &bar))
+        SetWindowPos(s_tray, nullptr, bar.left, bar.top, bar.right - bar.left, bar.bottom - bar.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (s_notify)
+        SetWindowPos(s_notify, nullptr, area.left - bar.left, area.top - bar.top, area.right - area.left, area.bottom - area.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 bool Tray_Maintain() {
@@ -213,7 +296,8 @@ bool Tray_Maintain() {
 std::vector<TrayIcon*> Tray_Visible() {
     std::vector<TrayIcon*> v;
     int size = S(16);
-    if (size != s_bmpSize) { for (auto ic : s_icons) { delete ic->bmp; ic->bmp = nullptr; } s_bmpSize = size; }
+    Sweep(false);
+    if (size != s_bmpSize) { for (auto ic : s_icons) RetireBmp(ic->bmp); s_bmpSize = size; }
     if (s_promotedDirty) { LoadPromoted(); s_promotedDirty = false; }
     for (auto ic : s_icons) {
         if (ic->hidden || !ic->hicon) continue;
@@ -226,7 +310,7 @@ std::vector<TrayIcon*> Tray_Visible() {
 }
 
 void Tray_Click(TrayIcon* ic, bool right, POINT anchor) {
-    if (!ic || !IsWindow(ic->hwnd)) return;
+    if (!ic || ic->dead || !IsWindow(ic->hwnd)) return;
     AllowSetForegroundWindow(ic->pid); // o app precisa ir para frente para abrir o próprio menu
     auto send = [&](UINT msg) {
         WPARAM w; LPARAM l;

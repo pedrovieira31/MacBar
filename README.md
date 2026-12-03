@@ -1,8 +1,16 @@
-# MacBar 2.3.1
+# MacBar 2.3.2
 
 Barra superior e Dock no estilo do macOS para Windows 10 e 11.
 
 O app é nativo (C++/Win32 + GDI+). Não usa .NET, Electron nem WebView, e não precisa de instalação: é um único `.exe`.
+
+## Novidades da versão 2.3.2
+
+- **Clicar em ícones da bandeja não fecha mais o MacBar**: quando um app removia ou trocava o próprio ícone logo após o clique (muito comum), a memória era liberada enquanto a barra ou o menu de ícones ocultos ainda a usavam. Agora os itens removidos só são liberados alguns segundos depois, nunca com um menu aberto.
+- **Menus dos apps da bandeja abrem embaixo da barra superior**, e não mais na borda inferior da tela. Os apps descobrem onde fica a "barra de tarefas" de três jeitos, e o MacBar responde a todos com a barra dele:
+  - o retângulo da janela `Shell_TrayWnd` (e da filha `TrayNotifyWnd`);
+  - `SHAppBarMessage(ABM_GETTASKBARPOS)`;
+  - `Shell_NotifyIconGetRect`. Para ícones do menu de ocultos, a resposta é a posição da setinha.
 
 ## Novidades da versão 2.3.1
 

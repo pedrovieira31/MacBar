@@ -34,7 +34,7 @@ namespace Gdiplus { using std::min; using std::max; }
 namespace G = Gdiplus;
 
 #define APP_NAME L"MacBar"
-#define APP_VERSION L"2.3.1"
+#define APP_VERSION L"2.3.2"
 
 enum : UINT {
     WM_APP_NET = WM_APP + 1,
@@ -266,12 +266,15 @@ struct TrayIcon {
     RECT rc{};          // posição atual na barra (tela)
     std::wstring exe;   // nome do executável (minúsculo)
     int promoted = -1;  // 1 visível na barra do Windows, 0 oculto (em "ícones ocultos"), -1 desconhecido
+    bool dead = false;  // removido pelo app; a memória só é liberada depois (menus e a barra podem ainda apontar para ele)
+    ULONGLONG deadAt = 0;
 };
 void Tray_Init();
 void Tray_Shutdown();
 bool Tray_Maintain();                      // reafirma prioridade e remove ícones órfãos (true = o Explorer tinha tomado a frente)
 std::vector<TrayIcon*> Tray_Visible();
 void Tray_Click(TrayIcon* ic, bool right, POINT anchor);
+void Tray_SetGeometry(const RECT& bar, const RECT& area); // onde a barra e a bandeja estão (respostas aos apps)
 bool Tray_IsOurs(HWND h);
 bool Tray_IgnoreTaskbarCreated();
 void Tray_Rebroadcast();
