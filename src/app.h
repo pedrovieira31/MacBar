@@ -34,7 +34,7 @@ namespace Gdiplus { using std::min; using std::max; }
 namespace G = Gdiplus;
 
 #define APP_NAME L"MacBar"
-#define APP_VERSION L"2.4.0"
+#define APP_VERSION L"2.5.0"
 
 enum : UINT {
     WM_APP_NET = WM_APP + 1,
@@ -160,6 +160,7 @@ void DrawGlyph(G::Graphics& g, wchar_t ch, G::Font* f, const G::Color& c, float 
 void DrawWifiIcon(G::Graphics& g, const G::Color& on, const G::Color& off, float cx, float cy, int level, float k = 1.0f);
 void DrawCheck(G::Graphics& g, const G::Color& c, float cx, float cy, float k = 1.0f);
 void DrawChevronRight(G::Graphics& g, const G::Color& c, float cx, float cy);
+void DrawChevronAngled(G::Graphics& g, const G::Color& c, float cx, float cy, float angleDeg, float k = 1.0f);
 void DrawLock(G::Graphics& g, const G::Color& c, float cx, float cy);
 void DrawSpeaker(G::Graphics& g, const G::Color& c, float cx, float cy, float vol, bool muted, float k = 1.0f);
 void DrawSwitch(G::Graphics& g, float x, float cy, bool on, bool enabled);
@@ -325,7 +326,7 @@ struct Row {
     std::function<void(Row&)> actRight;   // botão direito (ex.: menu de opções do ícone da bandeja)
 };
 using Builder = std::function<std::vector<Row>()>;
-enum Flags { BAR = 1, UP = 2, CENTER = 4 };
+enum Flags { BAR = 1, UP = 2, CENTER = 4, SIDE = 8 }; // SIDE: abre ao lado do âncora (à esquerda; à direita se faltar espaço)
 enum { SWITCH_NEXT = -100, SWITCH_PREV = -101 };
 int  Track(Builder b, RECT anchor, int flags, float minWidthDip = 0, int* switchTo = nullptr);
 void Rebuild();
@@ -333,6 +334,7 @@ bool IsOpen();
 void Close();
 extern std::function<int(POINT)> BarHit;   // item da barra com menu sob o ponto (-1 = nenhum)
 extern int BarCurrent;
+extern bool ClosedByEsc;   // o último menu foi fechado com Esc (o painel de origem continua aberto)
 
 Row Item(const std::wstring& text, std::function<void(Row&)> act = nullptr, const std::wstring& right = L"");
 Row Sep();
@@ -398,7 +400,7 @@ public:
     int  HitTest(POINT screenPt);
     int  HitDropdown(POINT screenPt);
     void OpenMenuAt(int hit);
-    void OpenDropdown(Kind k, RECT anchor);  // de fora da barra (ex.: Central de Controle)
+    int  OpenDropdown(Kind k, RECT anchor, int flags = 0);  // de fora da barra (ex.: Central de Controle)
     void Show(bool show);
     LRESULT Handle(UINT m, WPARAM wp, LPARAM lp);
     bool IsDropdownKind(Kind k) const { return k != K_TRAYICON && k != K_SEARCH && k != K_CC; }
@@ -516,6 +518,13 @@ public:
     struct El { int id; float x, y, w, h; };
     std::vector<El> els;
 
+    // submenu (Wi-Fi/Bluetooth) aberto ao lado do painel: o painel continua aberto até clicar fora
+    bool subOpen = false;
+    int  flyShown = -1;         // pílula cuja seta está animando
+    bool flyOpen = false;
+    float flyT = 0;             // 0 fechado .. 1 aberto (rotação da seta)
+    ULONGLONG flyTick = 0;
+    void OpenFlyout(int el, int kind);
     MenuBar* owner = nullptr;   // barra (monitor) onde o painel abriu
     float scale = 1.0f;
     void Create();

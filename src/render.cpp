@@ -342,6 +342,17 @@ void DrawCheck(G::Graphics& g, const G::Color& c, float cx, float cy, float k) {
     g.DrawLines(&p, pts, 3);
 }
 
+// Seta (chevron) girada: angle 0 = aponta para cima, 90 = direita, 180 = baixo, 270/-90 = esquerda.
+void DrawChevronAngled(G::Graphics& g, const G::Color& c, float cx, float cy, float angleDeg, float k) {
+    G::GraphicsState st = g.Save();
+    g.TranslateTransform(cx, cy);
+    g.RotateTransform(angleDeg);
+    G::Pen p(c, SF(1.7f) * k); p.SetStartCap(G::LineCapRound); p.SetEndCap(G::LineCapRound); p.SetLineJoin(G::LineJoinRound);
+    G::PointF pts[] = { { -SF(4.5f) * k, SF(2.2f) * k }, { 0, -SF(2.3f) * k }, { SF(4.5f) * k, SF(2.2f) * k } };
+    g.DrawLines(&p, pts, 3);
+    g.Restore(st);
+}
+
 void DrawChevronRight(G::Graphics& g, const G::Color& c, float cx, float cy) {
     G::Pen p(c, SF(1.6f)); p.SetStartCap(G::LineCapRound); p.SetEndCap(G::LineCapRound); p.SetLineJoin(G::LineJoinRound);
     G::PointF pts[] = { { cx - SF(2), cy - SF(4) }, { cx + SF(2), cy }, { cx - SF(2), cy + SF(4) } };

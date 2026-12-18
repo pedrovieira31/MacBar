@@ -158,10 +158,11 @@ static void DrawControlCenterIcon(G::Graphics& g, const G::Color& c, float cx, f
     g.FillEllipse(&br, x + SF(1.2f), y2 + SF(1.2f), k, k);
 }
 
-static void DrawMore(G::Graphics& g, const G::Color& c, float cx, float cy) { // "^" dos ícones ocultos
-    G::Pen p(c, SF(1.7f)); p.SetStartCap(G::LineCapRound); p.SetEndCap(G::LineCapRound); p.SetLineJoin(G::LineJoinRound);
-    G::PointF pts[] = { { cx - SF(4.5f), cy + SF(2.2f) }, { cx, cy - SF(2.3f) }, { cx + SF(4.5f), cy + SF(2.2f) } };
-    g.DrawLines(&p, pts, 3);
+// Seta dos ícones ocultos: "^" fechado; gira suavemente para "v" (a direção em que o menu abre) enquanto está aberto.
+static float s_moreT = 0;
+static ULONGLONG s_moreTick = 0;
+static void DrawMore(G::Graphics& g, const G::Color& c, float cx, float cy) {
+    DrawChevronAngled(g, c, cx, cy, 180.0f * EaseInOutCubic(s_moreT));
 }
 
 static std::wstring ClockText() {
@@ -210,6 +211,13 @@ void MenuBar::Render() {
         titles = g_bar->titles; genericMenus = g_bar->genericMenus;
         batt = g_bar->batt; charging = g_bar->charging; hasBatt = g_bar->hasBatt;
         net = g_bar->net; netQ = g_bar->netQ; ssid = g_bar->ssid; vol = g_bar->vol; muted = g_bar->muted;
+    }
+    {   // alvo da seta da bandeja
+        float target = (s_openKind == K_TRAYMORE) ? 1.0f : 0.0f;
+        if (std::fabs(s_moreT - target) > 0.001f && g_bar && g_bar->hwnd) {
+            if (!s_moreTick) s_moreTick = GetTickCount64();
+            SetTimer(g_bar->hwnd, 9, 15, nullptr);
+        }
     }
     struct MirrorSync { MenuBar* b; ~MirrorSync() { if (b->primary) for (auto m : g_mirrors) m->Render(); } } sync{ this };
     ScaleScope ss(scale);
@@ -421,6 +429,7 @@ void MenuBar::OpenMenuAt(int hit) {
     while (hit >= 0 && hit < (int)hits.size() && IsDropdownKind(hits[hit].kind)) {
         Kind k = hits[hit].kind;
         openHit = hit;
+        s_openKind = hits[hit].kind; // antes do Render: a seta já começa a girar
         Render();
         RECT rc = hits[hit].rc;
         RECT anchor{ x + rc.left, y, x + rc.right, y + h };
@@ -434,6 +443,7 @@ void MenuBar::OpenMenuAt(int hit) {
         s_openKind = -1;
         if (k == K_RES) { g_resMenuOpen = false; g_bar->ArmMonitor(); }
         openHit = -1;
+        Render(); // a seta volta ao lugar
         if (sw == Menu::SWITCH_NEXT || sw == Menu::SWITCH_PREV) sw = Neighbor(this, hit, sw == Menu::SWITCH_NEXT ? 1 : -1);
         hit = sw;
     }
@@ -441,13 +451,14 @@ void MenuBar::OpenMenuAt(int hit) {
     Render();
 }
 
-void MenuBar::OpenDropdown(Kind k, RECT anchor) {
-    if (Menu::IsOpen()) return;
+int MenuBar::OpenDropdown(Kind k, RECT anchor, int flags) {
+    if (Menu::IsOpen()) return 0;
     float minW;
     Menu::Builder b = BuilderFor(k, 0, minW);
     s_openKind = k;
-    Menu::Track(b, anchor, 0, minW);
+    int r = Menu::Track(b, anchor, flags, minW);
     s_openKind = -1;
+    return r;
 }
 
 LRESULT MenuBar::Handle(UINT m, WPARAM wp, LPARAM lp) {
@@ -519,6 +530,15 @@ LRESULT MenuBar::Handle(UINT m, WPARAM wp, LPARAM lp) {
         case 4: Monitor_Sample(); if (g_resMenuOpen) Resource_Tick(); if (g_cfg.showMonitor) RenderMonitorOnly(); break;
         case 5: KillTimer(hwnd, 5); Render(); if (Menu::IsOpen() && s_openKind == K_TRAYMORE) Menu::Rebuild(); break;
         case 6: if (g_cfg.ownTray) Tray_Maintain(); break;
+        case 9: { // animação da seta da bandeja
+            ULONGLONG now = GetTickCount64();
+            float dt = std::min(0.05f, (now - s_moreTick) / 1000.0f); s_moreTick = now;
+            float target = (s_openKind == K_TRAYMORE) ? 1.0f : 0.0f, st = dt / 0.2f;
+            s_moreT = s_moreT < target ? std::min(target, s_moreT + st) : std::max(target, s_moreT - st);
+            if (s_moreT == target) { KillTimer(hwnd, 9); s_moreTick = 0; }
+            Render();
+            break;
+        }
         }
         return 0;
     case WM_APP_NET:

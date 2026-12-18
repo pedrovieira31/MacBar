@@ -54,6 +54,8 @@ void ControlCenter::ShowPanel() {
 void ControlCenter::Hide() {
     if (!visible) return;
     visible = false;
+    if (subOpen && Menu::IsOpen()) Menu::Close();
+    KillTimer(hwnd, 3); flyShown = -1; flyOpen = false; flyT = 0;
     hiddenAt = GetTickCount64();
     if (GetCapture() == hwnd) ReleaseCapture();
     KillTimer(hwnd, 1);
@@ -202,7 +204,7 @@ void ControlCenter::Render() {
         FillRoundRect(g, t.panelTint, 0, 0, (float)w, (float)h, SF(kR));
         StrokeRoundRect(g, t.panelBorder, SF(1), SF(0.5f), SF(0.5f), w - SF(1), h - SF(1), SF(kR) - SF(0.5f));
 
-        auto tileColor = [&](int id) { return hoverEl == id ? t.tileHover : t.tile; };
+        auto tileColor = [&](int id) { return (hoverEl == id || (flyOpen && flyShown == id)) ? t.tileHover : t.tile; };
         auto add = [&](int id, float X, float Y, float W, float H) { els.push_back({ id, SF(X), SF(Y), SF(W), SF(H) }); };
         const float inner = kW - kPad * 2, col = (inner - 10) / 2;
         G::Color dim = t.textDim;
@@ -228,7 +230,12 @@ void ControlCenter::Render() {
             if (pills[i].id == E_WIFI && net != 2) DrawWifiIcon(g, gc, WithAlpha(gc, 90), cx, cy - SF(1), 3, 0.75f);
             else if (pills[i].glyph) DrawGlyph(g, pills[i].glyph, g_fonts.icon, gc, cx, cy);
             else DarkModeIcon(g, gc, cx, cy);
-            float tx = SF(X + 46), maxW = SF(W - 52);
+            bool hasChev = pills[i].id == E_WIFI || pills[i].id == E_BT;
+            float tx = SF(X + 46), maxW = SF(W - 52 - (hasChev ? 14 : 0));
+            if (hasChev) { // seta: ">" fechada; gira para "<" (a direção em que o submenu abre)
+                float tt = flyShown == pills[i].id ? EaseInOutCubic(flyT) : 0.0f;
+                DrawChevronAngled(g, WithAlpha(t.textDim, 220), SF(X + W - 15), cy, 90.0f - 180.0f * tt, 0.9f);
+            }
             std::wstring sub = pills[i].sub;
             while (sub.size() > 1 && TextWidth(sub, g_fonts.small) > maxW) sub.pop_back();
             if (sub != pills[i].sub) sub += L"…";
@@ -500,6 +507,27 @@ static void OpenMediaApp() {
     if (!m.aumid.empty() && !IsHexId(m.aumid)) ShellRun(L"shell:AppsFolder\\" + m.aumid); // "Chrome", "MSEdge"...
 }
 
+// Abre a lista de redes/dispositivos ao lado do painel, que continua aberto. Só fecha tudo ao clicar fora.
+void ControlCenter::OpenFlyout(int el, int kind) {
+    if (subOpen || Menu::IsOpen() || !g_bar) return;
+    RECT a = ElScreenRect(el);
+    a.left = x; a.right = x + w; // o submenu "sai" da borda do painel
+    subOpen = true; flyShown = el; flyOpen = true; flyTick = GetTickCount64();
+    SetTimer(hwnd, 3, 15, nullptr);
+    Render();
+    int res = g_bar->OpenDropdown((MenuBar::Kind)kind, a, Menu::SIDE);
+    subOpen = false; flyOpen = false; flyTick = GetTickCount64();
+    SetTimer(hwnd, 3, 15, nullptr);
+    if (!visible) return;
+    if (GetForegroundWindow() != hwnd) { Hide(); return; } // algo (ex.: pedido de senha) tomou o foco
+    POINT pt; GetCursorPos(&pt);
+    RECT cr{ x, y, x + w, y + h };
+    if (res == 0 && !Menu::ClosedByEsc && !PtInRect(&cr, pt)) { // clique fora de tudo: fecha o painel também
+        Hide();
+        if (g_bar->fg && IsWindow(g_bar->fg)) ActivateWindow(g_bar->fg);
+    } else Render();
+}
+
 void ControlCenter::Activate(int id, int px, int py) {
     (void)py;
     auto hideAndRestore = [this]() { Hide(); if (g_bar && g_bar->fg && IsWindow(g_bar->fg)) ActivateWindow(g_bar->fg); };
@@ -509,11 +537,11 @@ void ControlCenter::Activate(int id, int px, int py) {
     switch (id) {
     case E_WIFI:
         if (onCircle) { Radio_Set(RK_WIFI, Radio_State(RK_WIFI) == 0, [this] { if (visible) Render(); }); Render(); }
-        else { RECT a = ElScreenRect(E_WIFI); hideAndRestore(); RunLater(10, [a] { g_bar->OpenDropdown(MenuBar::K_NET, a); }); }
+        else OpenFlyout(E_WIFI, MenuBar::K_NET);
         break;
     case E_BT:
         if (onCircle) { Radio_Set(RK_BT, Radio_State(RK_BT) != 1, [this] { if (visible) Render(); }); Render(); }
-        else { RECT a = ElScreenRect(E_BT); hideAndRestore(); RunLater(10, [a] { g_bar->OpenDropdown(MenuBar::K_BT, a); }); }
+        else OpenFlyout(E_BT, MenuBar::K_BT);
         break;
     case E_DARK: dark = !dark; SetDarkMode(dark); Render(); break;
     case E_MEDIA: if (g_media.has) { OpenMediaApp(); Hide(); } break; // ativa antes de esconder: ainda temos o primeiro plano
@@ -538,7 +566,7 @@ LRESULT ControlCenter::Handle(UINT m, WPARAM wp, LPARAM lp) {
     ScaleScope ss(scale);
     switch (m) {
     case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE && visible && dragEl < 0) Hide();
+        if (LOWORD(wp) == WA_INACTIVE && visible && dragEl < 0 && !subOpen) Hide();
         return 0;
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) { Hide(); if (g_bar && g_bar->fg && IsWindow(g_bar->fg)) ActivateWindow(g_bar->fg); }
@@ -582,6 +610,14 @@ LRESULT ControlCenter::Handle(UINT m, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == 1 && visible) Media_Refresh([this] { if (visible) Render(); });
         else if (wp == 2) RenderBars();
+        else if (wp == 3) { // seta das pílulas
+            ULONGLONG now = GetTickCount64();
+            float dt = std::min(0.05f, (now - flyTick) / 1000.0f); flyTick = now;
+            float st = dt / 0.2f;
+            flyT = flyOpen ? std::min(1.0f, flyT + st) : std::max(0.0f, flyT - st);
+            if (flyT == (flyOpen ? 1.0f : 0.0f)) { KillTimer(hwnd, 3); if (!flyOpen) flyShown = -1; }
+            if (visible) Render();
+        }
         return 0;
     case WM_APP_BRIGHTNESS: bright = (int)wp - 1; Render(); return 0;
     }

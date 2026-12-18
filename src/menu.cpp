@@ -5,6 +5,7 @@
 namespace Menu {
 std::function<int(POINT)> BarHit;
 int BarCurrent = -1;
+bool ClosedByEsc = false;
 
 Row Item(const std::wstring& text, std::function<void(Row&)> act, const std::wstring& right) {
     Row r; r.type = Row::Item; r.text = text; r.act = std::move(act); r.right = right; return r;
@@ -123,7 +124,11 @@ void ClampToMonitor(Level* lv) {
 }
 
 void PositionRoot(Level* lv) {
-    if (s_flags & UP) {
+    if (s_flags & SIDE) {
+        lv->x = s_anchor.left - lv->w - S(8);
+        if (lv->x < s_monRc.left + 4) lv->x = s_anchor.right + S(8);
+        lv->y = s_anchor.top - S(5);
+    } else if (s_flags & UP) {
         lv->x = (s_flags & CENTER) ? (s_anchor.left + s_anchor.right) / 2 - lv->w / 2 : s_anchor.left;
         lv->y = s_anchor.top - lv->h - S(8);
     } else {
@@ -538,7 +543,7 @@ void OnKey(UINT vk) {
         if (d->hover >= 0) Activate(li, d->hover);
         break;
     case VK_ESCAPE:
-        if (s_lv.size() > 1) CloseFrom(li); else Close();
+        if (s_lv.size() > 1) CloseFrom(li); else { ClosedByEsc = true; Close(); }
         break;
     default:
         if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { // busca por letra
@@ -648,7 +653,7 @@ int Track(Builder b, RECT anchor, int flags, float minW, int* switchTo) {
     }
     ScaleScope ss(s_scale);
     s_anchor = anchor; s_flags = flags; s_minW = minW > 0 ? SF(minW) : 0;
-    s_open = true; s_result = 0; s_resultAct = nullptr; s_switch = -1; s_armed = false; s_dragL = -1; s_movePending = 0;
+    ClosedByEsc = false; s_open = true; s_result = 0; s_resultAct = nullptr; s_switch = -1; s_armed = false; s_dragL = -1; s_movePending = 0;
 
     Level* root = new Level();
     root->rows = s_builder();
