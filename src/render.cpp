@@ -49,6 +49,35 @@ void Surface::PresentDirty(HWND hwnd, int x, int y, int w, int h, const RECT& di
     if (!UpdateLayeredWindowIndirect(hwnd, &info)) Present(hwnd, x, y, w, h);
 }
 
+void Surface::PresentAlpha(HWND hwnd, int x, int y, int w, int h, int alpha) {
+    POINT dst{ x, y }; SIZE sz{ w, h }; POINT src{ 0, 0 };
+    BLENDFUNCTION bf{ AC_SRC_OVER, 0, (BYTE)std::clamp(alpha, 0, 255), AC_SRC_ALPHA };
+    UpdateLayeredWindow(hwnd, nullptr, &dst, &sz, dc, &src, 0, &bf, ULW_ALPHA);
+}
+
+float EaseOutCubic(float t) { t = std::clamp(t, 0.0f, 1.0f); float u = 1 - t; return 1 - u * u * u; }
+float EaseInOutCubic(float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    return t < 0.5f ? 4 * t * t * t : 1 - std::pow(-2 * t + 2, 3.0f) / 2;
+}
+
+// Bloqueia por `ms` milissegundos desenhando quadros com alpha crescente (ou decrescente).
+// Termina sempre no estado final exato (255 ao entrar; a janela é escondida/destruída por quem chamou ao sair).
+void FadeWindow(Surface& s, HWND hwnd, int x, int y, int w, int h, bool fadeIn, int ms, int slidePx) {
+    if (!hwnd || !s.dc) return;
+    ULONGLONG t0 = GetTickCount64();
+    for (;;) {
+        float t = ms > 0 ? (float)(GetTickCount64() - t0) / ms : 1.0f;
+        if (t >= 1.0f) break;
+        float e = EaseOutCubic(t);
+        float k = fadeIn ? e : 1 - e;
+        int dy = (int)std::lround(slidePx * (fadeIn ? (1 - e) : e));
+        s.PresentAlpha(hwnd, x, y + dy, w, h, (int)std::lround(255 * k));
+        Sleep(6);
+    }
+    if (fadeIn) s.PresentAlpha(hwnd, x, y, w, h, 255);
+}
+
 void Surface::Free() {
     if (dc) { SelectObject(dc, old); DeleteObject(bmp); DeleteDC(dc); }
     dc = nullptr; bmp = old = nullptr; bits = nullptr; cw = ch = 0;

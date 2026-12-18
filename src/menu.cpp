@@ -350,7 +350,9 @@ void OpenSub(size_t li, int r) {
     CreateLevelWindow(lv);
     s_lv.push_back(lv);
     Render(lv);
+    lv->surf.PresentAlpha(lv->hwnd, lv->x, lv->y, lv->w, lv->h, 0);
     ShowWindow(lv->hwnd, SW_SHOWNA);
+    FadeWindow(lv->surf, lv->hwnd, lv->x, lv->y, lv->w, lv->h, true, 70, 0);
 }
 
 int LevelAt(POINT pt) {
@@ -655,7 +657,9 @@ int Track(Builder b, RECT anchor, int flags, float minW, int* switchTo) {
     CreateLevelWindow(root);
     s_lv.push_back(root);
     Render(root);
+    root->surf.PresentAlpha(root->hwnd, root->x, root->y, root->w, root->h, 0);
     ShowWindow(root->hwnd, SW_SHOWNA);
+    FadeWindow(root->surf, root->hwnd, root->x, root->y, root->w, root->h, true, 110, (s_flags & UP) ? (int)SF(4) : -(int)SF(4));
 
     s_mh = SetWindowsHookExW(WH_MOUSE_LL, MouseLL, g_hInst, 0);
     s_kh = SetWindowsHookExW(WH_KEYBOARD_LL, KeyLL, g_hInst, 0);
@@ -670,6 +674,8 @@ int Track(Builder b, RECT anchor, int flags, float minW, int* switchTo) {
     s_open = false;
     if (s_mh) { UnhookWindowsHookEx(s_mh); s_mh = nullptr; }
     if (s_kh) { UnhookWindowsHookEx(s_kh); s_kh = nullptr; }
+    if (!quit) // some suavemente, como no macOS
+        for (auto lv : s_lv) if (lv && lv->hwnd) FadeWindow(lv->surf, lv->hwnd, lv->x, lv->y, lv->w, lv->h, false, 90, 0);
     CloseFrom(0);
     s_builder = nullptr;
     if (quit) { PostQuitMessage((int)qcode); return 0; }

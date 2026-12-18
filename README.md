@@ -1,8 +1,22 @@
-# MacBar 2.3.2
+# MacBar 2.4.0
 
 Barra superior e Dock no estilo do macOS para Windows 10 e 11.
 
 O app é nativo (C++/Win32 + GDI+). Não usa .NET, Electron nem WebView, e não precisa de instalação: é um único `.exe`.
+
+## Novidades da versão 2.4.0
+
+- **Animações mais fluidas, no estilo macOS**:
+  - Menus e submenus aparecem com fade e um leve deslize, e somem suavemente ao fechar. A Central de Controle também.
+  - O Dock esconde e mostra com curva suave (ease in-out), e a ampliação dos ícones acompanha a mesma curva.
+  - Apps recém-abertos "crescem" no Dock em vez de aparecer de uma vez.
+  - O salto do ícone ao abrir um app agora é uma parábola com gravidade, e cada salto é um pouco menor.
+- **Arrastar no Dock**: segure e arraste um app fixado para reordená-lo; solte bem acima do Dock para removê-lo. A ordem vale para todos os monitores.
+
+## Novidades da versão 2.3.3
+
+- **Dock e barra acessíveis em apps em tela cheia (corrigido, inclusive com vários monitores)**: antes, com um app em tela cheia no monitor, o Dock e o gatilho da borda inferior eram desligados. Agora o Dock continua escondido, mas sobe por cima do app quando o ponteiro encosta na borda de baixo **daquele monitor**. O ponteiro é vigiado só enquanto há tela cheia, sem depender da ordem das janelas.
+- **Barra superior em tela cheia**: encoste o ponteiro no topo do monitor e ela desce; ao sair (sem menu aberto) ela some de novo, como no macOS.
 
 ## Novidades da versão 2.3.2
 

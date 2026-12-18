@@ -34,7 +34,7 @@ namespace Gdiplus { using std::min; using std::max; }
 namespace G = Gdiplus;
 
 #define APP_NAME L"MacBar"
-#define APP_VERSION L"2.3.2"
+#define APP_VERSION L"2.4.0"
 
 enum : UINT {
     WM_APP_NET = WM_APP + 1,
@@ -113,8 +113,13 @@ struct Surface {
     G::Bitmap* Wrap(int w, int h) { return new G::Bitmap(w, h, cw * 4, PixelFormat32bppPARGB, bits); }
     void Present(HWND hwnd, int x, int y, int w, int h);
     void PresentDirty(HWND hwnd, int x, int y, int w, int h, const RECT& dirty);
+    void PresentAlpha(HWND hwnd, int x, int y, int w, int h, int alpha);
     void Free();
 };
+// Animação de fade (e leve deslizamento vertical) de uma janela em camadas já desenhada em `s`.
+float EaseOutCubic(float t);
+float EaseInOutCubic(float t);
+void FadeWindow(Surface& s, HWND hwnd, int x, int y, int w, int h, bool fadeIn, int ms, int slidePx = 0);
 
 struct Fonts {
     G::Font* text = nullptr;      // 13.5px
@@ -424,6 +429,7 @@ struct DockItem {
     bool iconTried = false;
     ULONGLONG bounceStart = 0;
     float lx = 0, lw = 0, size = 0;
+    ULONGLONG bornTick = 0;   // app recém-aberto: o ícone "cresce" no Dock
 };
 
 class Dock {
@@ -454,6 +460,10 @@ public:
     LARGE_INTEGER lastTick{};
     bool appbar = false;
     bool trashFull = false;
+    int  pressItem = -1;      // item sob o botão esquerdo (arrastar para reordenar/remover)
+    bool dragging = false;
+    POINT pressPt{};
+    bool scanned = false;     // primeira varredura concluída (itens novos depois dela animam a entrada)
     bool menuOpen = false;
     RECT winRc{};
     RECT bgRc{};
@@ -475,6 +485,8 @@ public:
     void StartAnim();
     void ReloadIcons();
     void Show(bool show);
+    void OnFullscreenChanged();
+    void RaiseEdge();
     static void SetMode(int mode); // vale para os Docks de todos os monitores
     bool HideCondition() const;
     LRESULT Handle(UINT m, WPARAM wp, LPARAM lp);
