@@ -34,7 +34,7 @@ namespace Gdiplus { using std::min; using std::max; }
 namespace G = Gdiplus;
 
 #define APP_NAME L"MacBar"
-#define APP_VERSION L"2.5.0"
+#define APP_VERSION L"2.6.0"
 
 enum : UINT {
     WM_APP_NET = WM_APP + 1,
