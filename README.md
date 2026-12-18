@@ -1,8 +1,21 @@
-# MacBar 2.5.0
+# MacBar 2.6.0
 
 Barra superior e Dock no estilo do macOS para Windows 10 e 11.
 
 O app é nativo (C++/Win32 + GDI+). Não usa .NET, Electron nem WebView, e não precisa de instalação: é um único `.exe`.
+
+## Download
+
+O `MacBar.exe` é compilado automaticamente a cada atualização da `main` e fica na página **Releases** do repositório (release "latest"). Também aparece como artefato na aba **Actions**.
+
+## Novidades da versão 2.6.0
+
+Varredura geral de usabilidade: os menus se comportam do mesmo jeito em todo o app.
+
+- **Bandeja de ícones ocultos não fecha ao clicar**: com o botão esquerdo ou direito num ícone, o app abre a janela ou o menu dele e a lista **continua aberta** até você clicar fora. Clicar em outro ícone da lista troca para ele. Esc fecha a lista.
+- **Menus de opções abrem onde você clicou**: o clique chega ao app com a posição exata do ponteiro.
+- **Clicar em algo da barra com um menu aberto vale de primeira**: ícones da bandeja, busca e Central de Controle. No Dock, clicar em outro ícone com o menu aberto também funciona, e o botão direito abre o menu do outro ícone.
+- **Preferências abrem junto de onde você clicou**: pelo Dock, em cima do ponteiro; pelo botão de configurações da Central de Controle, como submenu ao lado do painel (que continua aberto).
 
 ## Novidades da versão 2.5.0
 
