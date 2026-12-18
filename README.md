@@ -1,8 +1,18 @@
-# MacBar 2.4.0
+# MacBar 2.5.0
 
 Barra superior e Dock no estilo do macOS para Windows 10 e 11.
 
 O app é nativo (C++/Win32 + GDI+). Não usa .NET, Electron nem WebView, e não precisa de instalação: é um único `.exe`.
+
+## Novidades da versão 2.5.0
+
+- **A Central de Controle não fecha mais ao abrir Wi-Fi ou Bluetooth**: a lista de redes/dispositivos abre como um submenu ao lado do painel (à esquerda; à direita se faltar espaço), e o painel continua aberto. Antes o painel sumia e a lista ficava solta no meio da tela.
+  - Conectar, desconectar e ligar/desligar mantêm tudo aberto.
+  - **Clicar fora** fecha o submenu e o painel juntos. **Esc** fecha só o submenu; um segundo Esc fecha o painel. Clicar em outra parte do painel só fecha o submenu.
+  - A pílula (Wi-Fi/Bluetooth) fica destacada enquanto o submenu está aberto.
+- **Setas animadas que apontam para onde a janela abre**:
+  - A seta **^** da bandeja gira suavemente para **v** quando o menu abre para baixo, e volta para **^** ao fechar.
+  - As pílulas Wi-Fi e Bluetooth ganharam uma seta que gira de **>** para **<** (direção do submenu) e volta ao fechar.
 
 ## Novidades da versão 2.4.0
 
