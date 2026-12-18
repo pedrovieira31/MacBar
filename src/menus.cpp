@@ -570,6 +570,7 @@ Menu::Builder BuildTrayOverflowMenu() {
         for (TrayIcon* ic : hidden) {
             Row row = Menu::Item(TrayName(ic), [ic](Row&) { ClickTray(ic, false); });
             row.actRight = [ic](Row&) { ClickTray(ic, true); };
+            row.passive = true; // o menu/janela do app abre no ponteiro e a bandeja continua aberta até clicar fora
             row.bmp = ic->bmp;
             r.push_back(row);
         }
@@ -660,9 +661,13 @@ Menu::Builder BuildPrefsMenu() {
     };
 }
 
-void OpenPrefs() {
+// Preferências: por padrão abre embaixo do logo; com `anchor`, abre junto de onde o usuário clicou.
+int OpenPrefsAt(const RECT* anchor, int flags) {
     s_iconsDirty = false;
     RECT a{ g_mon.left + S(8), g_mon.top, g_mon.left + S(40), g_mon.top + S((float)g_cfg.barHeight) };
-    Menu::Track(BuildPrefsMenu(), a, 0, 300);
+    if (anchor) a = *anchor; else flags = 0;
+    int r = Menu::Track(BuildPrefsMenu(), a, flags, 300);
     if (s_iconsDirty) { SaveConfig(); for (auto d : g_docks) d->ReloadIcons(); }
+    return r;
 }
+void OpenPrefs() { OpenPrefsAt(nullptr, 0); }

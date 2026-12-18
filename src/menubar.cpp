@@ -426,6 +426,7 @@ void MenuBar::OpenMenuAt(int hit) {
     if (Menu::IsOpen()) return;
     if (g_cc && g_cc->visible) g_cc->Hide();
     Menu::BarHit = [this](POINT p) { return HitDropdown(p); };
+    Menu::BarPass = [this](POINT p) { int i = HitTest(p); return i >= 0 && !IsDropdownKind(hits[i].kind); };
     while (hit >= 0 && hit < (int)hits.size() && IsDropdownKind(hits[hit].kind)) {
         Kind k = hits[hit].kind;
         openHit = hit;
@@ -504,8 +505,7 @@ LRESULT MenuBar::Handle(UINT m, WPARAM wp, LPARAM lp) {
             int idx = hits[hi].index;
             if (idx < (int)trayShown.size()) {
                 TrayIcon* ic = trayShown[idx];
-                POINT anchor{ x + (hits[hi].rc.left + hits[hi].rc.right) / 2, y + h }; // posição nesta barra (pode ser um espelho)
-                Tray_Click(ic, right, anchor);
+                Tray_Click(ic, right, pt); // o menu do app abre exatamente onde o usuário clicou
             }
         }
         s_trayPress = -1;

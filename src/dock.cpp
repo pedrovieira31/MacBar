@@ -612,7 +612,11 @@ void Dock::ContextMenu(int i) {
             Row mg = Menu::Item(L"Ampliação", [](Row&) { g_cfg.magnification = g_cfg.magnification > 1.01f ? 1.0f : 1.6f; SaveConfig(); for (auto d : g_docks) d->ReloadIcons(); });
             mg.checked = g_cfg.magnification > 1.01f; r.push_back(mg);
             r.push_back(Menu::Sep());
-            r.push_back(Menu::Item(L"Preferências do Dock...", [](Row&) { RunLater(30, OpenPrefs); }));
+            r.push_back(Menu::Item(L"Preferências do Dock...", [this](Row&) {
+                POINT c; GetCursorPos(&c);
+                RECT a{ c.x - 4, c.y - 4, c.x + 4, c.y + 4 };
+                RunLater(30, [a] { OpenPrefsAt(&a, Menu::UP | Menu::CENTER); });
+            }));
             return r;
         }
         HWND fgw = GetForegroundWindow();
@@ -665,6 +669,8 @@ void Dock::ContextMenu(int i) {
     float cx = it ? it->lx + it->lw / 2 : (float)(winRc.left + winRc.right) / 2;
     float top = g_mon.bottom - dm.margin - dm.dockH;
     RECT anchor{ (LONG)(cx - dm.icon / 2), (LONG)top, (LONG)(cx + dm.icon / 2), (LONG)(top + dm.dockH) };
+    // clicar em outro ícone do Dock com este menu aberto fecha o menu e já vale (botão direito abre o menu do outro)
+    Menu::BarPass = [this](POINT p) { HWND w = WindowFromPoint(p); return w && w == hwnd; };
     Menu::Track(b, anchor, Menu::UP | Menu::CENTER, 0);
     menuOpen = false;
     StartAnim();

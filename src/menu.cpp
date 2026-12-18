@@ -4,6 +4,7 @@
 
 namespace Menu {
 std::function<int(POINT)> BarHit;
+std::function<bool(POINT)> BarPass;
 int BarCurrent = -1;
 bool ClosedByEsc = false;
 
@@ -52,6 +53,7 @@ std::function<void(Row&)> s_resultAct;
 Row s_resultRow;
 int s_switch = -1;
 bool s_armed = false;
+bool s_passive = false;   // um menu/janela de outro app está aberto sobre o nosso: não interceptamos mais o mouse/teclado
 HHOOK s_mh = nullptr, s_kh = nullptr;
 HWND s_sink = nullptr;
 int s_dragL = -1, s_dragR = -1;
@@ -360,6 +362,15 @@ void OpenSub(size_t li, int r) {
     FadeWindow(lv->surf, lv->hwnd, lv->x, lv->y, lv->w, lv->h, true, 70, 0);
 }
 
+// O ponto está sobre uma das NOSSAS janelas de menu (e não sobre algo de outro app que esteja por cima)?
+bool OverOurLevel(POINT pt) {
+    HWND w = WindowFromPoint(pt);
+    if (!w) return false;
+    w = GetAncestor(w, GA_ROOT);
+    for (auto lv : s_lv) if (lv->hwnd == w) return true;
+    return false;
+}
+
 int LevelAt(POINT pt) {
     for (int i = (int)s_lv.size() - 1; i >= 0; --i) {
         Level* lv = s_lv[i];
@@ -416,6 +427,11 @@ void Activate(size_t li, int ri) {
             if (li + 1 >= s_lv.size() || s_lv[li + 1]->parentRow != ri) OpenSub(li, ri);
             return;
         }
+        if (row.passive) {
+            // a ação abre algo de outro app (ex.: opções de um ícone da bandeja): o menu continua na tela
+            if (row.act) { auto act = row.act; Row c = row; s_passive = true; act(c); }
+            return;
+        }
         if (row.keepOpen) {
             if (row.act) { auto act = row.act; Row c = row; act(c); }
             Rebuild();
@@ -449,7 +465,7 @@ void OnMove(POINT pt) {
     if (s_dragL >= 0) { SliderAt(s_dragL, s_dragR, pt.x); return; }
     int li = LevelAt(pt);
     if (li < 0) {
-        if ((s_flags & BAR) && BarHit) {
+        if ((s_flags & BAR) && BarHit && !s_passive) {
             int hb = BarHit(pt);
             if (hb >= 0 && hb != BarCurrent) { s_switch = hb; Close(); return; }
         }
@@ -467,6 +483,7 @@ void OnMove(POINT pt) {
 }
 
 void OnDown(POINT pt) {
+    if (s_passive && !OverOurLevel(pt)) { Close(); return; } // clicou fora: fecha (o clique segue para o destino)
     int li = LevelAt(pt);
     if (li < 0) {
         if ((s_flags & BAR) && BarHit) {
@@ -488,12 +505,14 @@ void OnDown(POINT pt) {
 void OnUp(POINT pt, UINT btn) {
     if (s_dragL >= 0) { s_dragL = -1; return; }
     if (!s_armed) return;
+    if (s_passive && !OverOurLevel(pt)) return;
     int li = LevelAt(pt);
     if (li < 0) return;
     int r = RowAt(s_lv[li], pt);
     if (r < 0) return;
     Row& row = s_lv[li]->rows[r];
     if (btn == WM_RBUTTONUP && row.actRight && row.enabled) { // botão direito com ação própria
+        if (row.passive) { auto act = row.actRight; Row c = row; s_passive = true; act(c); return; }
         s_result = row.id ? row.id : 1;
         s_resultAct = row.actRight;
         s_resultRow = row;
@@ -559,6 +578,15 @@ void OnKey(UINT vk) {
     }
 }
 
+// O clique deve seguir para o destino em vez de ser engolido pelo menu?
+//  - modo passivo: clique fora de nós (menu de outro app aberto por cima, janela do app...) é do destino;
+//  - clique num item da barra que não é menu (ícone da bandeja, busca, Central de Controle): o menu fecha e o clique vale.
+bool PassClick(POINT p) {
+    if (s_passive) return !OverOurLevel(p);
+    if (BarPass && !OverOurLevel(p)) return BarPass(p);
+    return false;
+}
+
 LRESULT CALLBACK MouseLL(int code, WPARAM wp, LPARAM lp) {
     if (code == HC_ACTION && s_open) {
         auto m = (MSLLHOOKSTRUCT*)lp;
@@ -569,9 +597,13 @@ LRESULT CALLBACK MouseLL(int code, WPARAM wp, LPARAM lp) {
             if (!s_movePending) { s_movePending = 1; PostMessageW(s_sink, WM_MENU_MOVE, 0, 0); }
             break;
         case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
-            PostMessageW(s_sink, WM_MENU_DOWN, wp, pt); return 1;
+            PostMessageW(s_sink, WM_MENU_DOWN, wp, pt);
+            if (PassClick(m->pt)) break;
+            return 1;
         case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: case WM_XBUTTONUP:
-            PostMessageW(s_sink, WM_MENU_UP, wp, pt); return 1;
+            PostMessageW(s_sink, WM_MENU_UP, wp, pt);
+            if (PassClick(m->pt)) break;
+            return 1;
         case WM_MOUSEWHEEL:
             PostMessageW(s_sink, WM_MENU_WHEEL, (WPARAM)(LONG_PTR)(short)HIWORD(m->mouseData), pt); return 1;
         }
@@ -584,6 +616,10 @@ LRESULT CALLBACK KeyLL(int code, WPARAM wp, LPARAM lp) {
         auto k = (KBDLLHOOKSTRUCT*)lp;
         DWORD vk = k->vkCode;
         bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
+        if (s_passive) { // o teclado é do menu/janela do outro app
+            if (down && vk == VK_ESCAPE) PostMessageW(s_sink, WM_MENU_CLOSE, 0, 0);
+            return CallNextHookEx(s_kh, code, wp, lp);
+        }
         switch (vk) {
         case VK_LWIN: case VK_RWIN: case VK_MENU: case VK_LMENU: case VK_RMENU:
             if (down) PostMessageW(s_sink, WM_MENU_CLOSE, 0, 0);
@@ -653,7 +689,7 @@ int Track(Builder b, RECT anchor, int flags, float minW, int* switchTo) {
     }
     ScaleScope ss(s_scale);
     s_anchor = anchor; s_flags = flags; s_minW = minW > 0 ? SF(minW) : 0;
-    ClosedByEsc = false; s_open = true; s_result = 0; s_resultAct = nullptr; s_switch = -1; s_armed = false; s_dragL = -1; s_movePending = 0;
+    ClosedByEsc = false; s_passive = false; s_open = true; s_result = 0; s_resultAct = nullptr; s_switch = -1; s_armed = false; s_dragL = -1; s_movePending = 0;
 
     Level* root = new Level();
     root->rows = s_builder();
@@ -683,6 +719,7 @@ int Track(Builder b, RECT anchor, int flags, float minW, int* switchTo) {
         for (auto lv : s_lv) if (lv && lv->hwnd) FadeWindow(lv->surf, lv->hwnd, lv->x, lv->y, lv->w, lv->h, false, 90, 0);
     CloseFrom(0);
     s_builder = nullptr;
+    BarPass = nullptr;
     if (quit) { PostQuitMessage((int)qcode); return 0; }
     if (switchTo) *switchTo = s_switch;
     int res = s_result;
