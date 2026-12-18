@@ -44,8 +44,10 @@ void ControlCenter::ShowPanel() {
     hoverEl = dragEl = -1;
     visible = true;
     Render();
+    surf.PresentAlpha(hwnd, x, y, w, h, 0);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
+    FadeWindow(surf, hwnd, x, y, w, h, true, 130, -(int)(8 * scale));
     if (owner) owner->Render();
 }
 
@@ -56,6 +58,7 @@ void ControlCenter::Hide() {
     if (GetCapture() == hwnd) ReleaseCapture();
     KillTimer(hwnd, 1);
     KillTimer(hwnd, 2); barsAnim = false;
+    if (surf.dc && IsWindowVisible(hwnd)) FadeWindow(surf, hwnd, x, y, w, h, false, 90, -(int)(6 * scale));
     ShowWindow(hwnd, SW_HIDE);
     surf.Free(); // devolve a memória enquanto fechado
     if (owner) owner->Render();

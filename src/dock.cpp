@@ -232,6 +232,7 @@ void Dock::BuildFromConfig() {
         DockItem it;
         if (ParsePinned(spec, it)) items.push_back(std::move(it));
     }
+    scanned = false; // reconstrução: não anima os itens que já estavam abertos
     DockItem sep; sep.separator = true; items.push_back(sep);
     DockItem trash; trash.trash = true; trash.name = L"Lixeira"; items.push_back(trash);
     Rescan();
@@ -270,6 +271,7 @@ void Dock::Rescan() {
             n.launch = !w.aumid.empty() ? L"shell:AppsFolder\\" + w.aumid : w.exePath;
             if (n.launch.empty()) continue;
             n.name = GetAppDisplayName(w.exePath, w.aumid);
+            if (scanned) n.bornTick = GetTickCount64();
             size_t pos = items.size();
             for (size_t i = 0; i < items.size(); ++i) if (items[i].separator) { pos = i; break; }
             items.insert(items.begin() + pos, std::move(n));
@@ -283,8 +285,11 @@ void Dock::Rescan() {
         else ++i;
     }
     if (hoverItem >= (int)items.size()) hoverItem = -1;
+    bool anyBorn = false;
+    for (auto& it : items) if (it.bornTick) anyBorn = true;
+    scanned = true;
     Preview_Refresh();
-    Render();
+    if (anyBorn) StartAnim(); else Render();
 }
 
 void Dock::ScheduleRescan(UINT ms) { SetTimer(hwnd, 2, ms, nullptr); }
@@ -314,12 +319,21 @@ void Dock::SyncPinned() {
 void Dock::ComputeLayout(float& bgL, float& bgW, float& bgTop, float& bgBottom) {
     const RECT& g_mon = mon.rc;
     DM m = Metrics();
-    float bottom = g_mon.bottom - m.margin + hideT * (m.dockH + m.margin + SF(4));
+    float bottom = g_mon.bottom - m.margin + EaseInOutCubic(hideT) * (m.dockH + m.margin + SF(4));
     bgBottom = bottom; bgTop = bottom - m.dockH;
     float M = std::max(1.0f, g_cfg.magnification);
-    std::vector<float> base(items.size()), wid(items.size()), scale(items.size(), 1.0f);
+    std::vector<float> base(items.size()), wid(items.size()), scale(items.size(), 1.0f), born(items.size(), 1.0f);
     float total = 0;
-    for (size_t i = 0; i < items.size(); ++i) { base[i] = items[i].separator ? m.sepW : m.slot; total += base[i]; }
+    ULONGLONG nowT = GetTickCount64();
+    float magE = EaseInOutCubic(mag);
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].bornTick) {
+            float t = (float)(nowT - items[i].bornTick) / 320.0f;
+            if (t >= 1.0f) items[i].bornTick = 0; else born[i] = std::max(0.02f, EaseOutCubic(t));
+        }
+        base[i] = (items[i].separator ? m.sepW : m.slot) * born[i];
+        total += base[i];
+    }
     float center = (g_mon.left + g_mon.right) / 2.0f;
     float baseLeft = center - total / 2.0f;
     bool magOn = M > 1.01f && mag > 0.001f;
@@ -329,9 +343,10 @@ void Dock::ComputeLayout(float& bgL, float& bgW, float& bgTop, float& bgBottom) 
         if (magOn && !items[i].separator) {
             float d = std::fabs(mouseX - c) / m.slot, R = 2.6f;
             float f = d < R ? (std::cos(3.14159265f * d / R) + 1) / 2 : 0;
-            scale[i] = 1 + (M - 1) * f * mag;
+            scale[i] = 1 + (M - 1) * f * magE;
         }
         wid[i] = base[i] * scale[i];
+        if (items[i].separator) continue;
     }
     float left = baseLeft;
     if (magOn) {
@@ -345,7 +360,7 @@ void Dock::ComputeLayout(float& bgL, float& bgW, float& bgTop, float& bgBottom) 
     }
     float x = left, sum = 0;
     for (size_t i = 0; i < items.size(); ++i) {
-        items[i].lx = x; items[i].lw = wid[i]; items[i].size = m.icon * scale[i];
+        items[i].lx = x; items[i].lw = wid[i]; items[i].size = m.icon * scale[i] * born[i];
         x += wid[i]; sum += wid[i];
     }
     bgL = left - m.padX; bgW = sum + m.padX * 2;
@@ -357,7 +372,8 @@ static float BounceOffset(DockItem& it, ULONGLONG now) {
     bool done = t >= kBounceMs * 3 || (t >= kBounceMs && !it.wins.empty());
     if ((done && (t % 500) < 60) || t >= kBounceMs * 3 + 500) { it.bounceStart = 0; return 0; }
     float ph = (float)(t % 500) / 500.0f;
-    return SF(16) * std::sin(ph * 3.14159265f);
+    float decay = 1.0f - 0.18f * (float)(t / 500);   // cada salto é um pouco menor, como no macOS
+    return SF(18) * 4.0f * ph * (1.0f - ph) * std::max(0.4f, decay); // parábola: sobe rápido, "cai" com gravidade
 }
 
 void Dock::Render() {
@@ -382,7 +398,7 @@ void Dock::Render() {
     }
     // etiqueta com o nome
     std::wstring label; G::RectF lr;
-    if (hover && hoverItem >= 0 && hoverItem < (int)items.size() && !items[hoverItem].separator && !menuOpen && !(Preview_Dock() == this && Preview_Item() == hoverItem)) {
+    if (hover && !dragging && hoverItem >= 0 && hoverItem < (int)items.size() && !items[hoverItem].separator && !menuOpen && !(Preview_Dock() == this && Preview_Item() == hoverItem)) {
         auto& it = items[hoverItem];
         label = it.name;
         float tw = TextWidth(label, g_fonts.text);
@@ -531,7 +547,7 @@ void Dock::ShowPreviewFor(int i) {
     const RECT& g_mon = mon.rc;
     DockItem& it = items[i];
     DM m = Metrics();
-    float bottom = g_mon.bottom - m.margin + hideT * (m.dockH + m.margin + SF(4));
+    float bottom = g_mon.bottom - m.margin + EaseInOutCubic(hideT) * (m.dockH + m.margin + SF(4));
     float top = bottom - m.padBottom - it.size;
     RECT anchor{ (LONG)it.lx, (LONG)top, (LONG)(it.lx + it.lw), (LONG)bottom };
     std::wstring launch = it.launch, name = it.name;
@@ -699,6 +715,24 @@ LRESULT Dock::Handle(UINT m, WPARAM wp, LPARAM lp) {
             if (g_cfg.magnification > 1.01f) StartAnim();
         }
         mouseX = (float)pt.x;
+        if (pressItem >= 0 && (wp & MK_LBUTTON)) { // arrastando um item fixado
+            if (!dragging && (std::abs(pt.x - pressPt.x) > 6 || std::abs(pt.y - pressPt.y) > 6)) {
+                dragging = true; Preview_Hide(); KillTimer(hwnd, 8);
+                StartAnim();
+            }
+            if (dragging) {
+                int j = ItemAt((float)pt.x, (float)pt.y);
+                if (j >= 0 && j != pressItem && items[j].pinned && !items[j].separator && !items[j].trash) {
+                    DockItem tmp = std::move(items[pressItem]);
+                    items.erase(items.begin() + pressItem);
+                    items.insert(items.begin() + j, std::move(tmp));
+                    pressItem = j;
+                }
+                hoverItem = pressItem;
+                Render();
+                return 0;
+            }
+        }
         int hi = ItemAt((float)pt.x, (float)pt.y);
         if (hi != hoverItem) {
             KillTimer(hwnd, 8);
@@ -720,9 +754,32 @@ LRESULT Dock::Handle(UINT m, WPARAM wp, LPARAM lp) {
         if (HideCondition() && !menuOpen && Preview_Dock() != this) SetTimer(hwnd, 4, 700, nullptr);
         if (!animating) Render();
         return 0;
-    case WM_LBUTTONDOWN: return 0;
+    case WM_LBUTTONDOWN: {
+        POINT pt; GetCursorPos(&pt);
+        pressItem = ItemAt((float)pt.x, (float)pt.y);
+        pressPt = pt; dragging = false;
+        if (pressItem >= 0 && items[pressItem].pinned && !items[pressItem].separator && !items[pressItem].trash) SetCapture(hwnd);
+        else pressItem = -1;
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (dragging) { dragging = false; pressItem = -1; StartAnim(); }
+        return 0;
     case WM_LBUTTONUP: {
         POINT pt; GetCursorPos(&pt);
+        bool wasDrag = dragging; int pi = pressItem;
+        if (GetCapture() == hwnd) { dragging = false; ReleaseCapture(); }
+        dragging = false; pressItem = -1;
+        if (wasDrag && pi >= 0 && pi < (int)items.size()) {
+            DM dm = Metrics();
+            bool out = pt.y < mon.rc.bottom - (LONG)(dm.dockH + dm.margin + SF(70)); // solto bem acima do Dock: remove
+            if (out) items[pi].pinned = false;
+            SyncPinned();
+            if (out) Rescan();
+            for (auto d : g_docks) if (d != this) d->BuildFromConfig();
+            StartAnim();
+            return 0;
+        }
         int i = ItemAt((float)pt.x, (float)pt.y);
         Click(i);
         RequestRender();
@@ -774,14 +831,14 @@ LRESULT Dock::Handle(UINT m, WPARAM wp, LPARAM lp) {
             LARGE_INTEGER now, fr; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&fr);
             float dt = std::min(0.05f, (float)(now.QuadPart - lastTick.QuadPart) / fr.QuadPart);
             lastTick = now;
-            float tMag = (hover && !menuOpen && g_cfg.magnification > 1.01f) ? 1.0f : 0.0f;
+            float tMag = (hover && !menuOpen && !dragging && g_cfg.magnification > 1.01f) ? 1.0f : 0.0f;
             float sp = dt / 0.14f;
             mag = mag < tMag ? std::min(tMag, mag + sp) : std::max(tMag, mag - sp);
             float tHide = wantHidden ? 1.0f : 0.0f;
             float hs = dt / 0.2f;
             hideT = hideT < tHide ? std::min(tHide, hideT + hs) : std::max(tHide, hideT - hs);
             bool bouncing = false;
-            for (auto& it : items) if (it.bounceStart) bouncing = true;
+            for (auto& it : items) if (it.bounceStart || it.bornTick) bouncing = true;
             if (hideT >= 0.999f && wantHidden) {
                 if (bg) ShowWindow(bg, SW_HIDE);
                 ShowWindow(hwnd, SW_HIDE);
