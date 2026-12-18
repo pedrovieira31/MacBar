@@ -66,12 +66,28 @@ void Dock::Destroy() {
 }
 
 void Dock::Show(bool show) {
-    int cmd = show ? SW_SHOWNA : SW_HIDE;
     bool dockVisible = show && hideT < 0.999f;
     if (bg) ShowWindow(bg, dockVisible ? SW_SHOWNA : SW_HIDE);
     ShowWindow(hwnd, dockVisible ? SW_SHOWNA : SW_HIDE);
-    ShowWindow(edge, (show && HideCondition()) ? cmd : SW_HIDE);
+    ShowWindow(edge, (show && HideCondition()) ? SW_SHOWNA : SW_HIDE);
     if (dockVisible) Render();
+}
+
+// Um app entrou/saiu da tela cheia neste monitor. Como no macOS, o Dock se esconde mas continua
+// acessível: basta encostar o ponteiro na borda de baixo para ele subir por cima do app.
+void Dock::OnFullscreenChanged() {
+    peek = false;
+    if (fullscreen) {
+        SetTimer(hwnd, 9, 90, nullptr); // vigia a borda (não depende da ordem das janelas)
+        RaiseEdge();
+    } else KillTimer(hwnd, 9);
+    Layout();
+    UpdateHidden();
+}
+
+void Dock::RaiseEdge() {
+    const RECT& r = mon.rc;
+    SetWindowPos(edge, HWND_TOPMOST, r.left, r.bottom - 1, r.right - r.left, 1, SWP_NOACTIVATE);
 }
 
 void Dock::SetMode(int mode) {
@@ -89,14 +105,14 @@ void Dock::ApplyMode() {
 
 bool Dock::HideCondition() const {
     int m = Mode();
-    return m == 2 || (m == 1 && maxCovered);
+    return fullscreen || m == 2 || (m == 1 && maxCovered);
 }
 
 // Decide se o Dock deve estar oculto agora e anima até lá.
 void Dock::UpdateHidden() {
     bool cond = HideCondition();
     bool want = cond && !hover && !menuOpen && !peek && Preview_Dock() != this;
-    ShowWindow(edge, (cond && !fullscreen) ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(edge, cond ? SW_SHOWNA : SW_HIDE);
     if (want != wantHidden) { wantHidden = want; StartAnim(); }
 }
 
@@ -156,11 +172,9 @@ void Dock::Layout() {
     for (int i = 0; i < es.cw; ++i) ((DWORD*)es.bits)[i] = 0x01000000; // alpha 1: invisível mas recebe o mouse
     es.Present(edge, g_mon.left, g_mon.bottom - 1, g_mon.right - g_mon.left, 1);
     es.Free();
-    ShowWindow(edge, (HideCondition() && !fullscreen) ? SW_SHOWNA : SW_HIDE);
-    if (!fullscreen) {
-        if (bg) ShowWindow(bg, hideT < 0.999f ? SW_SHOWNA : SW_HIDE);
-        ShowWindow(hwnd, hideT < 0.999f ? SW_SHOWNA : SW_HIDE);
-    }
+    ShowWindow(edge, HideCondition() ? SW_SHOWNA : SW_HIDE);
+    if (bg) ShowWindow(bg, hideT < 0.999f ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(hwnd, hideT < 0.999f ? SW_SHOWNA : SW_HIDE);
     Render();
 }
 
@@ -468,6 +482,7 @@ void Dock::StartAnim() {
     if (hideT >= 0.999f && !wantHidden) { // vai aparecer
         if (bg) ShowWindow(bg, SW_SHOWNA);
         ShowWindow(hwnd, SW_SHOWNA);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     SetTimer(hwnd, 1, 10, nullptr);
 }
@@ -643,7 +658,7 @@ void Dock::ContextMenu(int i) {
 // ------------------------------------------------------------------ mensagens
 LRESULT Dock::HandleEdge(UINT m, WPARAM wp, LPARAM lp) {
     ScaleScope ss(scale);
-    if (m == WM_MOUSEMOVE && wantHidden && !fullscreen) { // mouse encostou na borda inferior
+    if (m == WM_MOUSEMOVE && wantHidden) { // mouse encostou na borda inferior
         peek = true;
         SetTimer(hwnd, 4, 1200, nullptr); // se o mouse não entrar no Dock, ele volta a se esconder
         UpdateHidden();
@@ -789,6 +804,17 @@ LRESULT Dock::Handle(UINT m, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case 5: KillTimer(hwnd, 5); Render(); return 0;
+        case 9: { // tela cheia: ponteiro na borda de baixo deste monitor revela o Dock
+            if (!fullscreen) { KillTimer(hwnd, 9); return 0; }
+            POINT pt; GetCursorPos(&pt);
+            RaiseEdge();
+            if (wantHidden && pt.x >= mon.rc.left && pt.x < mon.rc.right && pt.y >= mon.rc.bottom - 2 && pt.y < mon.rc.bottom + 1) {
+                peek = true;
+                SetTimer(hwnd, 4, 1200, nullptr);
+                UpdateHidden();
+            }
+            return 0;
+        }
         }
         return 0;
     case WM_APP_APPBAR:

@@ -110,6 +110,33 @@ static HMONITOR FullscreenMonitor(HWND h) {
     return (r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom) ? hm : nullptr;
 }
 
+// Tela cheia: a barra superior fica escondida, mas desce ao encostar o ponteiro no topo do monitor
+// (e some de novo quando o ponteiro sai e nenhum menu está aberto), como no macOS.
+static UINT_PTR s_barPoll = 0;
+static void RevealPoll(MenuBar* mb, bool isFs, const POINT& pt) {
+    if (!isFs) return;
+    const RECT& r = mb->mon.rc;
+    bool inMon = pt.x >= r.left && pt.x < r.right;
+    bool atTop = inMon && pt.y >= r.top - 1 && pt.y <= r.top + 1;
+    bool onBar = inMon && pt.y >= r.top && pt.y < r.top + mb->h + 4;
+    bool vis = IsWindowVisible(mb->hwnd) != FALSE;
+    if (!vis && atTop) {
+        SetWindowPos(mb->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        mb->Show(true);
+    } else if (vis && !onBar && !Menu::IsOpen() && !(g_cc && g_cc->visible)) mb->Show(false);
+}
+static VOID CALLBACK BarPollProc(HWND, UINT, UINT_PTR, DWORD) {
+    POINT pt; GetCursorPos(&pt);
+    if (g_bar) RevealPoll(g_bar, g_fullscreen, pt);
+    for (auto mb : g_mirrors) RevealPoll(mb, mb->fullscreen, pt);
+}
+static void UpdateBarPoll() {
+    bool any = g_fullscreen;
+    for (auto mb : g_mirrors) any = any || mb->fullscreen;
+    if (any && !s_barPoll) s_barPoll = SetTimer(nullptr, 0, 100, BarPollProc);
+    else if (!any && s_barPoll) { KillTimer(nullptr, s_barPoll); s_barPoll = 0; }
+}
+
 void UpdateFullscreen() {
     if (!g_bar || g_docks.empty()) return;
     HMONITOR fsMon = FullscreenMonitor(GetForegroundWindow());
@@ -125,8 +152,9 @@ void UpdateFullscreen() {
     }
     for (auto d : g_docks) {
         bool f = fsMon && fsMon == d->mon.h;
-        if (f != d->fullscreen) { d->fullscreen = f; d->Show(!f); }
+        if (f != d->fullscreen) { d->fullscreen = f; d->OnFullscreenChanged(); }
     }
+    UpdateBarPoll();
 }
 
 // ------------------------------------------------------------------ monitores

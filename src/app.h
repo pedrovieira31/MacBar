@@ -34,7 +34,7 @@ namespace Gdiplus { using std::min; using std::max; }
 namespace G = Gdiplus;
 
 #define APP_NAME L"MacBar"
-#define APP_VERSION L"2.3.2"
+#define APP_VERSION L"2.3.3"
 
 enum : UINT {
     WM_APP_NET = WM_APP + 1,
@@ -475,6 +475,8 @@ public:
     void StartAnim();
     void ReloadIcons();
     void Show(bool show);
+    void OnFullscreenChanged();
+    void RaiseEdge();
     static void SetMode(int mode); // vale para os Docks de todos os monitores
     bool HideCondition() const;
     LRESULT Handle(UINT m, WPARAM wp, LPARAM lp);
