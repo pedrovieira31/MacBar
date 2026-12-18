@@ -315,6 +315,7 @@ struct Row {
     int id = 0;
     std::wstring text, right, sub;
     bool checked = false, enabled = true, on = false, keepOpen = false, lock = false, bold = false;
+    bool passive = false;           // a ação abre algo de outro app (menu/janela): o menu fica visível e só fecha ao clicar fora
     wchar_t glyph = 0;
     int wifi = -1;                  // 0..3 barras
     G::Bitmap* bmp = nullptr;       // não pertence à linha
@@ -334,6 +335,7 @@ bool IsOpen();
 void Close();
 extern std::function<int(POINT)> BarHit;   // item da barra com menu sob o ponto (-1 = nenhum)
 extern int BarCurrent;
+extern std::function<bool(POINT)> BarPass; // clique em item da barra que não é menu (ícone da bandeja, busca...): passa adiante
 extern bool ClosedByEsc;   // o último menu foi fechado com Esc (o painel de origem continua aberto)
 
 Row Item(const std::wstring& text, std::function<void(Row&)> act = nullptr, const std::wstring& right = L"");
@@ -419,6 +421,7 @@ Menu::Builder BuildResourceMenu();
 Menu::Builder BuildTrayOverflowMenu();
 Menu::Builder BuildPrefsMenu();
 void OpenPrefs();
+int OpenPrefsAt(const RECT* anchor, int flags);
 extern bool g_resMenuOpen;
 void Resource_Tick();
 

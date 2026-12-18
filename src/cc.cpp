@@ -515,7 +515,7 @@ void ControlCenter::OpenFlyout(int el, int kind) {
     subOpen = true; flyShown = el; flyOpen = true; flyTick = GetTickCount64();
     SetTimer(hwnd, 3, 15, nullptr);
     Render();
-    int res = g_bar->OpenDropdown((MenuBar::Kind)kind, a, Menu::SIDE);
+    int res = kind < 0 ? OpenPrefsAt(&a, Menu::SIDE) : g_bar->OpenDropdown((MenuBar::Kind)kind, a, Menu::SIDE);
     subOpen = false; flyOpen = false; flyTick = GetTickCount64();
     SetTimer(hwnd, 3, 15, nullptr);
     if (!visible) return;
@@ -558,7 +558,7 @@ void ControlCenter::Activate(int id, int px, int py) {
     case E_PROJECT: hideAndRestore(); RunLater(150, [] { SendKeys({ VK_LWIN, 'P' }); }); break;
     case E_LOCK: Hide(); LockWorkStation(); break;
     case E_MUTE: Volume_ToggleMute(); vol = Volume_Get(&muted); Render(); break;
-    case E_SETTINGS: hideAndRestore(); RunLater(30, OpenPrefs); break;
+    case E_SETTINGS: OpenFlyout(E_SETTINGS, -1); break;
     }
 }
 

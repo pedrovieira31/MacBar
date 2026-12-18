@@ -316,7 +316,7 @@ void Tray_Click(TrayIcon* ic, bool right, POINT anchor) {
         WPARAM w; LPARAM l;
         if (ic->version >= 4) { w = MAKEWPARAM(anchor.x, anchor.y); l = MAKELPARAM(msg, ic->uid); }
         else { w = ic->uid; l = msg; }
-        SendNotifyMessageW(ic->hwnd, ic->cbMsg, w, l);
+        PostMessageW(ic->hwnd, ic->cbMsg, w, l); // postada: GetMessagePos() do app = ponteiro de agora (onde o usuário clicou)
     };
     if (!ic->cbMsg) return;
     send(right ? WM_RBUTTONDOWN : WM_LBUTTONDOWN);
