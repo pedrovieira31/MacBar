@@ -1,0 +1,42 @@
+name: Build MacBar.exe
+
+# Compila a cada push na main (e em pull requests, só para conferir) e publica o MacBar.exe:
+#  - como artefato do workflow (aba Actions);
+#  - na release "latest" (aba Releases), sempre com o executável mais recente da main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+      - name: Compilar
+        run: make -j"$(nproc)"
+      - name: Conferir o executável
+        run: |
+          file MacBar.exe
+          ls -l MacBar.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MacBar-exe
+          path: MacBar.exe
+      - name: Publicar na release "latest"
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep -oP 'APP_VERSION L"\K[^"]+' src/app.h)
+          gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest MacBar.exe \
+            --target "${{ github.sha }}" \
+            --title "MacBar $VER (build automático)" \
+            --notes "Executável compilado automaticamente a partir da main (commit ${{ github.sha }}). Veja as novidades no README."
